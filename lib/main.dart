@@ -1,0 +1,2446 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  runApp(const TripSplitterApp());
+}
+
+class TripSplitterApp extends StatefulWidget {
+  const TripSplitterApp({super.key});
+
+  @override
+  State<TripSplitterApp> createState() => _TripSplitterAppState();
+}
+
+class _TripSplitterAppState extends State<TripSplitterApp> {
+  bool _isDarkMode = false;
+
+  void _toggleTheme() {
+    setState(() {
+      _isDarkMode = !_isDarkMode;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'TripTab',
+      themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      theme: ThemeData(
+        brightness: Brightness.light,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF4338CA),
+          primary: const Color(0xFF4338CA),
+          secondary: const Color(0xFF10B981),
+        ),
+        scaffoldBackgroundColor: const Color(0xFFF8FAFC),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          brightness: Brightness.dark,
+          seedColor: const Color(0xFF6366F1),
+          primary: const Color(0xFF818CF8),
+          secondary: const Color(0xFF34D399),
+        ),
+        scaffoldBackgroundColor: const Color(0xFF0F172A),
+        useMaterial3: true,
+      ),
+      home: TripDashboardScreen(
+        isDarkMode: _isDarkMode,
+        onToggleTheme: _toggleTheme,
+      ),
+    );
+  }
+}
+
+// --- DATA MODELS WITH JSON SERIALIZATION ---
+class Member {
+  final String id;
+  final String name;
+  String? upiId;
+
+  Member({
+    required this.id,
+    required this.name,
+    this.upiId,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'upiId': upiId,
+      };
+
+  factory Member.fromJson(Map<String, dynamic> json) => Member(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        upiId: json['upiId'] as String?,
+      );
+}
+
+class Expense {
+  final String id;
+  final String title;
+  final double amount;
+  final String paidById;
+  final Map<String, double> splits;
+  final String category;
+  final DateTime date;
+  final bool isSettlement;
+
+  Expense({
+    required this.id,
+    required this.title,
+    required this.amount,
+    required this.paidById,
+    required this.splits,
+    required this.category,
+    required this.date,
+    this.isSettlement = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'paidById': paidById,
+        'splits': splits,
+        'category': category,
+        'date': date.toIso8601String(),
+        'isSettlement': isSettlement,
+      };
+
+  factory Expense.fromJson(Map<String, dynamic> json) {
+    final rawSplits = (json['splits'] as Map<String, dynamic>?) ?? {};
+    return Expense(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      amount: (json['amount'] as num).toDouble(),
+      paidById: json['paidById'] as String,
+      splits: rawSplits.map((k, v) => MapEntry(k, (v as num).toDouble())),
+      category: (json['category'] as String?) ?? 'Other',
+      date: DateTime.tryParse((json['date'] as String?) ?? '') ?? DateTime.now(),
+      isSettlement: (json['isSettlement'] as bool?) ?? false,
+    );
+  }
+}
+
+class Trip {
+  final String id;
+  String name;
+  final List<Member> members;
+  final List<Expense> expenses;
+
+  Trip({
+    required this.id,
+    required this.name,
+    required this.members,
+    required this.expenses,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'members': members.map((m) => m.toJson()).toList(),
+        'expenses': expenses.map((e) => e.toJson()).toList(),
+      };
+
+  factory Trip.fromJson(Map<String, dynamic> json) => Trip(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        members: ((json['members'] as List<dynamic>?) ?? [])
+            .map((m) => Member.fromJson(m as Map<String, dynamic>))
+            .toList(),
+        expenses: ((json['expenses'] as List<dynamic>?) ?? [])
+            .map((e) => Expense.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class Transfer {
+  final String fromId;
+  final String fromName;
+  final String toId;
+  final String toName;
+  final String? toUpiId;
+  final double amount;
+
+  Transfer({
+    required this.fromId,
+    required this.fromName,
+    required this.toId,
+    required this.toName,
+    this.toUpiId,
+    required this.amount,
+  });
+}
+
+// --- CUSTOM DONUT CHART PAINTER ---
+class DonutChartPainter extends CustomPainter {
+  final List<double> values;
+  final List<Color> colors;
+  final Color emptyColor;
+
+  DonutChartPainter({
+    required this.values,
+    required this.colors,
+    required this.emptyColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) / 2 - 12;
+    const strokeWidth = 22.0;
+
+    final total = values.fold(0.0, (a, b) => a + b);
+    if (total <= 0) {
+      final bgPaint = Paint()
+        ..color = emptyColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth;
+      canvas.drawCircle(center, radius, bgPaint);
+      return;
+    }
+
+    double startAngle = -math.pi / 2;
+    final gapAngle = values.where((v) => v > 0).length > 1 ? 0.04 : 0.0;
+
+    for (int i = 0; i < values.length; i++) {
+      if (values[i] <= 0) continue;
+      final sweepAngle = (values[i] / total) * (2 * math.pi);
+      final paint = Paint()
+        ..color = colors[i % colors.length]
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.butt;
+
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        startAngle + gapAngle / 2,
+        math.max(0.02, sweepAngle - gapAngle),
+        false,
+        paint,
+      );
+      startAngle += sweepAngle;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant DonutChartPainter oldDelegate) => true;
+}
+
+// --- MAIN DASHBOARD ---
+class TripDashboardScreen extends StatefulWidget {
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
+
+  const TripDashboardScreen({
+    super.key,
+    required this.isDarkMode,
+    required this.onToggleTheme,
+  });
+
+  @override
+  State<TripDashboardScreen> createState() => _TripDashboardScreenState();
+}
+
+class _TripDashboardScreenState extends State<TripDashboardScreen>
+    with SingleTickerProviderStateMixin {
+  static const String _storageKey = 'tripsplit_storage_v2';
+
+  late TabController _tabController;
+  final TextEditingController _memberNameCtrl = TextEditingController();
+  final TextEditingController _memberUpiCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  List<Trip> _trips = [];
+  int _activeTripIndex = 0;
+  String _selectedFilter = 'All';
+  String _searchQuery = '';
+  bool _isLoading = true;
+
+  Trip get _currentTrip => _trips[_activeTripIndex];
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 4, vsync: this);
+    _loadFromStorage();
+  }
+
+  Trip _createDefaultDemoTrip() {
+    return Trip(
+      id: 'trip_demo_1',
+      name: 'Goa Trip 🌴',
+      members: [
+        Member(id: 'm1', name: 'Aman', upiId: 'aman@okicici'),
+        Member(id: 'm2', name: 'Neha', upiId: 'neha@okaxis'),
+        Member(id: 'm3', name: 'Rahul'),
+        Member(id: 'm4', name: 'Rohan'),
+      ],
+      expenses: [
+        Expense(
+          id: 'e1',
+          title: 'TripTab',
+          amount: 4200,
+          paidById: 'm1',
+          splits: {'m1': 1050, 'm2': 1050, 'm3': 1050, 'm4': 1050},
+          category: 'Food',
+          date: DateTime.now().subtract(const Duration(hours: 4)),
+        ),
+        Expense(
+          id: 'e2',
+          title: 'TripTab',
+          amount: 7200,
+          paidById: 'm2',
+          splits: {'m1': 1800, 'm2': 1800, 'm3': 1800, 'm4': 1800},
+          category: 'Stay',
+          date: DateTime.now().subtract(const Duration(hours: 24)),
+        ),
+        Expense(
+          id: 'e3',
+          title: 'TripTab',
+          amount: 1800,
+          paidById: 'm3',
+          splits: {'m1': 600, 'm3': 600, 'm4': 600},
+          category: 'Travel',
+          date: DateTime.now().subtract(const Duration(days: 1)),
+        ),
+        Expense(
+          id: 'e4',
+          title: 'TripTab',
+          amount: 1600,
+          paidById: 'm4',
+          splits: {'m1': 533.33, 'm3': 533.33, 'm4': 533.34},
+          category: 'Fun',
+          date: DateTime.now().subtract(const Duration(days: 2)),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _loadFromStorage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawJson = prefs.getString(_storageKey);
+
+    if (rawJson != null && rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+        final tripList = (decoded['trips'] as List<dynamic>)
+            .map((t) => Trip.fromJson(t as Map<String, dynamic>))
+            .toList();
+        final savedIndex = (decoded['activeIndex'] as int?) ?? 0;
+
+        if (tripList.isNotEmpty) {
+          setState(() {
+            _trips = tripList;
+            _activeTripIndex = savedIndex.clamp(0, tripList.length - 1);
+            _isLoading = false;
+          });
+          return;
+        }
+      } catch (_) {
+        // Fallback to demo trip if storage data cannot be parsed
+      }
+    }
+
+    setState(() {
+      _trips = [_createDefaultDemoTrip()];
+      _activeTripIndex = 0;
+      _isLoading = false;
+    });
+    await _saveToStorage();
+  }
+
+  Future<void> _saveToStorage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final payload = jsonEncode({
+      'activeIndex': _activeTripIndex,
+      'trips': _trips.map((t) => t.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _memberNameCtrl.dispose();
+    _memberUpiCtrl.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<Expense> get _realExpenses =>
+      _currentTrip.expenses.where((e) => !e.isSettlement).toList();
+
+  double get totalSpend =>
+      _realExpenses.fold(0.0, (sum, e) => sum + e.amount);
+
+  double get perPersonAvg => _currentTrip.members.isEmpty
+      ? 0
+      : totalSpend / _currentTrip.members.length;
+
+  Map<String, double> get categoryTotals {
+    final map = <String, double>{};
+    for (var e in _realExpenses) {
+      map[e.category] = (map[e.category] ?? 0.0) + e.amount;
+    }
+    return map;
+  }
+
+  Member? _memberById(String id) {
+    final found = _currentTrip.members.where((m) => m.id == id);
+    return found.isEmpty ? null : found.first;
+  }
+
+  String _memberNameById(String id) => _memberById(id)?.name ?? 'Unknown';
+
+  Map<String, double> calculatePaidByMember() {
+    final paid = <String, double>{
+      for (var m in _currentTrip.members) m.id: 0.0
+    };
+    for (var e in _realExpenses) {
+      paid[e.paidById] = (paid[e.paidById] ?? 0.0) + e.amount;
+    }
+    return paid;
+  }
+
+  Map<String, double> calculateShareByMember() {
+    final shares = <String, double>{
+      for (var m in _currentTrip.members) m.id: 0.0
+    };
+    for (var e in _realExpenses) {
+      e.splits.forEach((memberId, shareAmt) {
+        shares[memberId] = (shares[memberId] ?? 0.0) + shareAmt;
+      });
+    }
+    return shares;
+  }
+
+  Map<String, double> calculateBalances() {
+    final balances = <String, double>{
+      for (var m in _currentTrip.members) m.id: 0.0
+    };
+
+    for (var e in _currentTrip.expenses) {
+      balances[e.paidById] = (balances[e.paidById] ?? 0.0) + e.amount;
+      e.splits.forEach((memberId, shareAmount) {
+        balances[memberId] = (balances[memberId] ?? 0.0) - shareAmount;
+      });
+    }
+    return balances;
+  }
+
+  List<Transfer> calculateSettlements() {
+    final balances = calculateBalances();
+    final List<MapEntry<String, double>> creditors = [];
+    final List<MapEntry<String, double>> debtors = [];
+
+    balances.forEach((id, bal) {
+      if (bal > 0.5) {
+        creditors.add(MapEntry(id, bal));
+      } else if (bal < -0.5) {
+        debtors.add(MapEntry(id, bal.abs()));
+      }
+    });
+
+    creditors.sort((a, b) => b.value.compareTo(a.value));
+    debtors.sort((a, b) => b.value.compareTo(a.value));
+
+    int cIdx = 0;
+    int dIdx = 0;
+    final List<Transfer> transfers = [];
+
+    while (cIdx < creditors.length && dIdx < debtors.length) {
+      final creditor = creditors[cIdx];
+      final debtor = debtors[dIdx];
+      final receiver = _memberById(creditor.key);
+
+      final settleAmount =
+          creditor.value < debtor.value ? creditor.value : debtor.value;
+
+      transfers.add(
+        Transfer(
+          fromId: debtor.key,
+          fromName: _memberNameById(debtor.key),
+          toId: creditor.key,
+          toName: receiver?.name ?? 'Unknown',
+          toUpiId: receiver?.upiId,
+          amount: settleAmount,
+        ),
+      );
+
+      creditors[cIdx] = MapEntry(creditor.key, creditor.value - settleAmount);
+      debtors[dIdx] = MapEntry(debtor.key, debtor.value - settleAmount);
+
+      if (creditors[cIdx].value < 0.5) cIdx++;
+      if (debtors[dIdx].value < 0.5) dIdx++;
+    }
+
+    return transfers;
+  }
+
+  IconData _getCategoryIcon(String category) {
+    switch (category) {
+      case 'Food':
+        return Icons.restaurant;
+      case 'Stay':
+        return Icons.home_work;
+      case 'Travel':
+        return Icons.local_taxi;
+      case 'Fun':
+        return Icons.surfing;
+      case 'Settlement':
+        return Icons.handshake;
+      default:
+        return Icons.receipt_long;
+    }
+  }
+
+  Color _getCategoryColor(String category) {
+    switch (category) {
+      case 'Food':
+        return const Color(0xFFF97316);
+      case 'Stay':
+        return const Color(0xFFA855F7);
+      case 'Travel':
+        return const Color(0xFF3B82F6);
+      case 'Fun':
+        return const Color(0xFF14B8A6);
+      case 'Settlement':
+        return const Color(0xFF10B981);
+      default:
+        return const Color(0xFF6366F1);
+    }
+  }
+
+  void _showExpenseReceiptSheet(Expense exp) {
+    final payerName = _memberNameById(exp.paidById);
+    final catColor = _getCategoryColor(exp.category);
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 22,
+                    backgroundColor: catColor.withValues(alpha: 0.15),
+                    child: Icon(_getCategoryIcon(exp.category), color: catColor),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          exp.title,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          '${exp.category} • Paid by $payerName',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    '₹${exp.amount.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 24),
+              const Text(
+                'Split Breakdown',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              ),
+              const SizedBox(height: 10),
+              ...exp.splits.entries.map((entry) {
+                final memberName = _memberNameById(entry.key);
+                final isPayer = entry.key == exp.paidById;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 14,
+                            child: Text(
+                              memberName.isNotEmpty
+                                  ? memberName[0].toUpperCase()
+                                  : '?',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            isPayer ? '$memberName (Paid)' : memberName,
+                            style: const TextStyle(fontWeight: FontWeight.w500),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        '₹${entry.value.toStringAsFixed(0)}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _currentTrip.expenses
+                        .removeWhere((item) => item.id == exp.id);
+                  });
+                  _saveToStorage();
+                  Navigator.pop(ctx);
+                },
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                label: const Text(
+                  'Delete This Entry',
+                  style: TextStyle(color: Colors.red),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showUpiPaymentSheet(Transfer transfer) {
+    final upiCtrl = TextEditingController(text: transfer.toUpiId ?? '');
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final cleanUpi = upiCtrl.text.trim();
+            final amtStr = transfer.amount.toStringAsFixed(2);
+            final encodedName = Uri.encodeComponent(transfer.toName);
+            final encodedNote =
+                Uri.encodeComponent('${_currentTrip.name} Split');
+            final upiLink = cleanUpi.isNotEmpty
+                ? 'upi://pay?pa=$cleanUpi&pn=$encodedName&am=$amtStr&cu=INR&tn=$encodedNote'
+                : '';
+
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+                left: 20,
+                right: 20,
+                top: 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Pay ${transfer.toName}',
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          '${transfer.fromName} ➔ ${transfer.toName}',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '₹${transfer.amount.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 32,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF059669),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: upiCtrl,
+                    onChanged: (_) => setModalState(() {}),
+                    decoration: InputDecoration(
+                      labelText: "${transfer.toName}'s UPI ID",
+                      hintText: 'e.g. name@okicici or 9876543210@ybl',
+                      border: const OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.account_balance_wallet),
+                      suffixIcon: IconButton(
+                        tooltip: 'Save UPI ID',
+                        icon: const Icon(Icons.save_outlined),
+                        onPressed: () {
+                          final receiver = _memberById(transfer.toId);
+                          if (receiver != null) {
+                            setState(() {
+                              receiver.upiId =
+                                  cleanUpi.isEmpty ? null : cleanUpi;
+                            });
+                            _saveToStorage();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Saved UPI ID for ${transfer.toName} ✅',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (cleanUpi.isNotEmpty) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              final receiver = _memberById(transfer.toId);
+                              if (receiver != null) {
+                                setState(() => receiver.upiId = cleanUpi);
+                                _saveToStorage();
+                              }
+                              Clipboard.setData(ClipboardData(text: cleanUpi));
+                              Navigator.pop(ctx);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Copied UPI ID: $cleanUpi 📋'),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.copy, size: 18),
+                            label: const Text('Copy UPI ID'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              final receiver = _memberById(transfer.toId);
+                              if (receiver != null) {
+                                setState(() => receiver.upiId = cleanUpi);
+                                _saveToStorage();
+                              }
+                              Clipboard.setData(ClipboardData(text: upiLink));
+                              Navigator.pop(ctx);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Copied UPI Payment Link! Paste in browser/notes 🔗',
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.link, size: 18),
+                            label: const Text('Copy Pay Link'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF4338CA),
+                      padding: const EdgeInsets.all(15),
+                    ),
+                    onPressed: () {
+                      final receiver = _memberById(transfer.toId);
+                      if (receiver != null && cleanUpi.isNotEmpty) {
+                        receiver.upiId = cleanUpi;
+                      }
+                      Navigator.pop(ctx);
+                      _recordSettlementPayment(transfer);
+                    },
+                    icon: const Icon(Icons.check_circle),
+                    label: const Text('Confirm & Mark Paid'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _editMemberUpiDialog(Member member) {
+    final ctrl = TextEditingController(text: member.upiId ?? '');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text("${member.name}'s UPI ID"),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'e.g. rahul@okaxis',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              setState(() {
+                final val = ctrl.text.trim();
+                member.upiId = val.isEmpty ? null : val;
+              });
+              _saveToStorage();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _recordSettlementPayment(Transfer transfer) {
+    setState(() {
+      _currentTrip.expenses.insert(
+        0,
+        Expense(
+          id: 'settle_${DateTime.now().millisecondsSinceEpoch}',
+          title: 'TripTab',
+          amount: transfer.amount,
+          paidById: transfer.fromId,
+          splits: {transfer.toId: transfer.amount},
+          category: 'Settlement',
+          date: DateTime.now(),
+          isSettlement: true,
+        ),
+      );
+    });
+    _saveToStorage();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Marked ₹${transfer.amount.toStringAsFixed(0)} paid (${transfer.fromName} ➔ ${transfer.toName}) ✅',
+        ),
+      ),
+    );
+  }
+
+  void _openTripSwitcherSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Your Trips & Groups',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      FilledButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _showCreateTripDialog();
+                        },
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('New Trip'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  ...List.generate(_trips.length, (idx) {
+                    final trip = _trips[idx];
+                    final isSelected = idx == _activeTripIndex;
+                    final tripTotal = trip.expenses
+                        .where((e) => !e.isSettlement)
+                        .fold(0.0, (s, e) => s + e.amount);
+
+                    return Card(
+                      color: isSelected
+                          ? Theme.of(context)
+                              .colorScheme
+                              .primaryContainer
+                              .withValues(alpha: 0.5)
+                          : null,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: isSelected
+                              ? Theme.of(context).colorScheme.primary
+                              : Colors.grey.shade300,
+                          child: Icon(
+                            Icons.luggage,
+                            color: isSelected ? Colors.white : Colors.black87,
+                          ),
+                        ),
+                        title: Text(
+                          trip.name,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '${trip.members.length} members • ₹${tripTotal.toStringAsFixed(0)} spent',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Rename',
+                              icon: const Icon(Icons.edit, size: 18),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _editTripNameDialog(idx);
+                              },
+                            ),
+                            if (_trips.length > 1)
+                              IconButton(
+                                tooltip: 'Delete Trip',
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: Colors.red,
+                                ),
+                                onPressed: () {
+                                  setState(() {
+                                    _trips.removeAt(idx);
+                                    if (_activeTripIndex >= _trips.length) {
+                                      _activeTripIndex = _trips.length - 1;
+                                    }
+                                    _selectedFilter = 'All';
+                                  });
+                                  _saveToStorage();
+                                  setModalState(() {});
+                                },
+                              ),
+                          ],
+                        ),
+                        onTap: () {
+                          setState(() {
+                            _activeTripIndex = idx;
+                            _selectedFilter = 'All';
+                            _searchQuery = '';
+                            _searchCtrl.clear();
+                          });
+                          _saveToStorage();
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showCreateTripDialog() {
+    final nameCtrl = TextEditingController();
+    final membersCtrl = TextEditingController(text: 'Aman, Neha, Rahul');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create New Trip'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Trip / Group Name',
+                hintText: 'e.g. Manali Trip 🏔️',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: membersCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Members (comma separated)',
+                hintText: 'Aman, Neha, Rahul',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final tripTitle = nameCtrl.text.trim();
+              if (tripTitle.isEmpty) return;
+
+              final rawNames = membersCtrl.text
+                  .split(',')
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)
+                  .toList();
+
+              final memberObjs = (rawNames.isEmpty ? ['Me'] : rawNames)
+                  .asMap()
+                  .entries
+                  .map(
+                    (entry) => Member(
+                      id: 'm_${DateTime.now().millisecondsSinceEpoch}_${entry.key}',
+                      name: entry.value,
+                    ),
+                  )
+                  .toList();
+
+              setState(() {
+                _trips.insert(
+                  0,
+                  Trip(
+                    id: 'trip_${DateTime.now().millisecondsSinceEpoch}',
+                    name: tripTitle,
+                    members: memberObjs,
+                    expenses: [],
+                  ),
+                );
+                _activeTripIndex = 0;
+                _selectedFilter = 'All';
+                _searchQuery = '';
+                _searchCtrl.clear();
+              });
+              _saveToStorage();
+              Navigator.pop(ctx);
+            },
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _editTripNameDialog(int index) {
+    final ctrl = TextEditingController(text: _trips[index].name);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename Trip'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (ctrl.text.trim().isNotEmpty) {
+                setState(() => _trips[index].name = ctrl.text.trim());
+                _saveToStorage();
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addMember() {
+    final name = _memberNameCtrl.text.trim();
+    if (name.isEmpty) return;
+    final upi = _memberUpiCtrl.text.trim();
+    setState(() {
+      _currentTrip.members.add(
+        Member(
+          id: 'm_${DateTime.now().millisecondsSinceEpoch}',
+          name: name,
+          upiId: upi.isEmpty ? null : upi,
+        ),
+      );
+      _memberNameCtrl.clear();
+      _memberUpiCtrl.clear();
+    });
+    _saveToStorage();
+  }
+  void _deleteMember(Member member) {
+    if (_currentTrip.members.length <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('At least 1 member is required in a trip.'),
+        ),
+      );
+      return;
+    }
+
+    final linkedExpenses = _currentTrip.expenses
+        .where(
+          (e) => e.paidById == member.id || e.splits.containsKey(member.id),
+        )
+        .toList();
+
+    void performDelete() {
+      setState(() {
+        // 1. Remove expenses paid by this member
+        _currentTrip.expenses.removeWhere((e) => e.paidById == member.id);
+
+        // 2. Remove member from remaining splits and rebalance shares
+        for (int i = _currentTrip.expenses.length - 1; i >= 0; i--) {
+          final exp = _currentTrip.expenses[i];
+          if (exp.splits.containsKey(member.id)) {
+            exp.splits.remove(member.id);
+            if (exp.splits.isEmpty) {
+              _currentTrip.expenses.removeAt(i);
+            } else {
+              final remainingSum =
+                  exp.splits.values.fold(0.0, (sum, v) => sum + v);
+              exp.splits.updateAll(
+                (key, val) => remainingSum > 0
+                    ? (val / remainingSum) * exp.amount
+                    : exp.amount / exp.splits.length,
+              );
+            }
+          }
+        }
+
+        // 3. Remove member from trip
+        _currentTrip.members.removeWhere((m) => m.id == member.id);
+      });
+      _saveToStorage();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${member.name} removed from trip.')),
+      );
+    }
+
+    if (linkedExpenses.isEmpty) {
+      performDelete();
+      return;
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${member.name}?'),
+        content: Text(
+          '${member.name} is part of ${linkedExpenses.length} expense(s). '
+          'Removing them will delete bills they paid and re-split shared bills among remaining members.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () {
+              Navigator.pop(ctx);
+              performDelete();
+            },
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _copyWhatsAppSummary(List<Transfer> settlements) {
+    final buffer = StringBuffer();
+    buffer.writeln('*${_currentTrip.name} — Expense Summary*');
+    buffer.writeln('Total Spend: ₹${totalSpend.toStringAsFixed(0)}');
+    buffer.writeln(
+      'Per Person Avg: ₹${perPersonAvg.toStringAsFixed(0)} (${_currentTrip.members.length} members)\n',
+    );
+
+    if (settlements.isEmpty) {
+      buffer.writeln('✅ Everyone is settled up!');
+    } else {
+      buffer.writeln('*Smart Settle Plan:*');
+      for (var t in settlements) {
+        buffer.writeln(
+          '• ${t.fromName} ➔ ${t.toName} : ₹${t.amount.toStringAsFixed(0)}',
+        );
+        if (t.toUpiId != null && t.toUpiId!.isNotEmpty) {
+          buffer.writeln('   UPI: ${t.toUpiId}');
+        }
+      }
+    }
+
+    Clipboard.setData(ClipboardData(text: buffer.toString()));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Summary with UPI IDs copied for WhatsApp 📋'),
+      ),
+    );
+  }
+
+  void _showAddExpenseSheet() {
+    final members = _currentTrip.members;
+    if (members.isEmpty) return;
+
+    final titleCtrl = TextEditingController();
+    final amountCtrl = TextEditingController();
+    String selectedCategory = 'Food';
+    String paidById = members.first.id;
+    bool isCustomSplit = false;
+
+    final selectedEqualIds = members.map((m) => m.id).toList();
+    final customCtrls = <String, TextEditingController>{
+      for (var m in members) m.id: TextEditingController(),
+    };
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final totalAmt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+            final perHead = selectedEqualIds.isEmpty
+                ? 0.0
+                : totalAmt / selectedEqualIds.length;
+
+            double customEnteredSum = 0.0;
+            for (var m in members) {
+              customEnteredSum +=
+                  double.tryParse(customCtrls[m.id]!.text.trim()) ?? 0.0;
+            }
+            final remainingCustom = totalAmt - customEnteredSum;
+            final isCustomValid = totalAmt > 0 && remainingCustom.abs() < 0.5;
+
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+                left: 20,
+                right: 20,
+                top: 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Add New Expense',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Expense Title',
+                        hintText: 'e.g. Dinner at Beach Shack',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.edit_note),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: amountCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setModalState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Total Amount (₹)',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.currency_rupee),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Category',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: ['Food', 'Stay', 'Travel', 'Fun', 'Other']
+                          .map(
+                            (cat) => ChoiceChip(
+                              label: Text(cat),
+                              selected: selectedCategory == cat,
+                              onSelected: (_) =>
+                                  setModalState(() => selectedCategory = cat),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Paid By',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      children: members
+                          .map(
+                            (m) => ChoiceChip(
+                              label: Text(m.name),
+                              selected: paidById == m.id,
+                              onSelected: (_) =>
+                                  setModalState(() => paidById = m.id),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Split Mode',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        SegmentedButton<bool>(
+                          segments: const [
+                            ButtonSegment(value: false, label: Text('Equal')),
+                            ButtonSegment(value: true, label: Text('Custom ₹')),
+                          ],
+                          selected: {isCustomSplit},
+                          onSelectionChanged: (val) {
+                            setModalState(() {
+                              isCustomSplit = val.first;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (!isCustomSplit) ...[
+                      if (totalAmt > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            '₹${perHead.toStringAsFixed(0)} / person (${selectedEqualIds.length} selected)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ),
+                        ),
+                      Wrap(
+                        spacing: 8,
+                        children: members.map((m) {
+                          final isSelected = selectedEqualIds.contains(m.id);
+                          return FilterChip(
+                            label: Text(m.name),
+                            selected: isSelected,
+                            onSelected: (selected) {
+                              setModalState(() {
+                                if (selected) {
+                                  selectedEqualIds.add(m.id);
+                                } else if (selectedEqualIds.length > 1) {
+                                  selectedEqualIds.remove(m.id);
+                                }
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ] else ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isCustomValid
+                              ? Colors.green.withValues(alpha: 0.12)
+                              : Colors.orange.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          isCustomValid
+                              ? '✅ Exact match: ₹${totalAmt.toStringAsFixed(0)}'
+                              : 'Remaining to assign: ₹${remainingCustom.toStringAsFixed(0)}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                            color: isCustomValid
+                                ? Colors.green.shade700
+                                : Colors.orange.shade800,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      ...members.map((m) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: Text(
+                                  m.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: customCtrls[m.id],
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                                  onChanged: (_) => setModalState(() {}),
+                                  decoration: const InputDecoration(
+                                    prefixText: '₹',
+                                    hintText: '0',
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                    const SizedBox(height: 18),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.all(16),
+                      ),
+                      onPressed: () {
+                        final title = titleCtrl.text.trim();
+                        final amount = double.tryParse(amountCtrl.text.trim());
+                        if (title.isEmpty || amount == null || amount <= 0) {
+                          return;
+                        }
+
+                        final Map<String, double> finalSplits = {};
+                        if (!isCustomSplit) {
+                          final share = amount / selectedEqualIds.length;
+                          for (var id in selectedEqualIds) {
+                            finalSplits[id] = share;
+                          }
+                        } else {
+                          if (!isCustomValid) return;
+                          for (var m in members) {
+                            final val = double.tryParse(
+                                    customCtrls[m.id]!.text.trim()) ??
+                                0.0;
+                            if (val > 0) {
+                              finalSplits[m.id] = val;
+                            }
+                          }
+                          if (finalSplits.isEmpty) return;
+                        }
+
+                        setState(() {
+                          _currentTrip.expenses.insert(
+                            0,
+                            Expense(
+                              id: DateTime.now()
+                                  .millisecondsSinceEpoch
+                                  .toString(),
+                              title: title,
+                              amount: amount,
+                              paidById: paidById,
+                              splits: finalSplits,
+                              category: selectedCategory,
+                              date: DateTime.now(),
+                            ),
+                          );
+                        });
+                        _saveToStorage();
+                        Navigator.pop(context);
+                      },
+                      icon: const Icon(Icons.check),
+                      label: const Text(
+                        'Save Expense',
+                        style: TextStyle(fontSize: 16),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final members = _currentTrip.members;
+    final expenses = _currentTrip.expenses;
+    final balances = calculateBalances();
+    final paidMap = calculatePaidByMember();
+    final shareMap = calculateShareByMember();
+    final settlements = calculateSettlements();
+    final catMap = categoryTotals;
+    final categories = ['All', 'Food', 'Stay', 'Travel', 'Fun', 'Other'];
+
+    final filteredExpenses = expenses.where((e) {
+      final matchesCat =
+          _selectedFilter == 'All' || e.category == _selectedFilter;
+      final payer = _memberNameById(e.paidById).toLowerCase();
+      final q = _searchQuery.toLowerCase();
+      final matchesSearch =
+          q.isEmpty || e.title.toLowerCase().contains(q) || payer.contains(q);
+      return matchesCat && matchesSearch;
+    }).toList();
+
+    String topSpenderName = '—';
+    double topSpenderAmount = 0.0;
+    paidMap.forEach((id, amt) {
+      if (amt > topSpenderAmount) {
+        topSpenderAmount = amt;
+        topSpenderName = _memberNameById(id);
+      }
+    });
+
+    Expense? biggestExpense;
+    for (var e in _realExpenses) {
+      if (biggestExpense == null || e.amount > biggestExpense.amount) {
+        biggestExpense = e;
+      }
+    }
+
+    final sortedCats = catMap.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: InkWell(
+          onTap: _openTripSwitcherSheet,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _currentTrip.name,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.keyboard_arrow_down_rounded),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Toggle Theme',
+            icon: Icon(
+              widget.isDarkMode ? Icons.light_mode : Icons.dark_mode,
+            ),
+            onPressed: widget.onToggleTheme,
+          ),
+          IconButton(
+            tooltip: 'Switch / Create Trip',
+            icon: const Icon(Icons.luggage_outlined),
+            onPressed: _openTripSwitcherSheet,
+          ),
+          IconButton(
+            tooltip: 'Copy WhatsApp Summary',
+            icon: const Icon(Icons.share),
+            onPressed: () => _copyWhatsAppSummary(settlements),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // HERO SUMMARY CARD
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF4338CA), Color(0xFF312E81)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF4338CA).withValues(alpha: 0.28),
+                  blurRadius: 16,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'LIVE TRIP BALANCE',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '₹${perPersonAvg.toStringAsFixed(0)} / person',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '₹${totalSpend.toStringAsFixed(0)}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (totalSpend > 0 && sortedCats.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: SizedBox(
+                      height: 7,
+                      child: Row(
+                        children: sortedCats.map((entry) {
+                          final flexVal = ((entry.value / totalSpend) * 100)
+                              .round()
+                              .clamp(1, 100);
+                          return Expanded(
+                            flex: flexVal,
+                            child: Container(
+                              color: _getCategoryColor(entry.key),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 52,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: members.length,
+                    separatorBuilder: (context, index) =>
+                        const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final m = members[index];
+                      final bal = balances[m.id] ?? 0.0;
+                      final isPos = bal > 0.5;
+                      final isNeg = bal < -0.5;
+
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              m.name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              isPos
+                                  ? '+₹${bal.toStringAsFixed(0)}'
+                                  : isNeg
+                                      ? '-₹${bal.abs().toStringAsFixed(0)}'
+                                      : 'Settled',
+                              style: TextStyle(
+                                color: isPos
+                                    ? const Color(0xFF6EE7B7)
+                                    : isNeg
+                                        ? const Color(0xFFFCA5A5)
+                                        : Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 4-TAB BAR
+          TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [
+              Tab(text: 'Expenses (${expenses.length})'),
+              Tab(text: 'Members (${members.length})'),
+              const Tab(text: 'Analytics 📊'),
+              Tab(text: 'Settle Up (${settlements.length})'),
+            ],
+          ),
+
+          // TAB VIEWS
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                // TAB 1: EXPENSES + SEARCH + RECEIPT TAP
+                Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (val) => setState(() => _searchQuery = val),
+                        decoration: InputDecoration(
+                          hintText: 'Search expense or payer...',
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _searchQuery = '');
+                                  },
+                                )
+                              : null,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                            horizontal: 12,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      height: 48,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: categories.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(width: 8),
+                        itemBuilder: (context, idx) {
+                          final cat = categories[idx];
+                          return ChoiceChip(
+                            label: Text(cat),
+                            selected: _selectedFilter == cat,
+                            onSelected: (_) =>
+                                setState(() => _selectedFilter = cat),
+                          );
+                        },
+                      ),
+                    ),
+                    Expanded(
+                      child: filteredExpenses.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'No matching expenses found.',
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.fromLTRB(
+                                16,
+                                4,
+                                16,
+                                88,
+                              ),
+                              itemCount: filteredExpenses.length,
+                              itemBuilder: (context, idx) {
+                                final exp = filteredExpenses[idx];
+                                final payerName = _memberNameById(exp.paidById);
+                                final catColor = _getCategoryColor(exp.category);
+                                final splitText = exp.isSettlement
+                                    ? 'Settlement payment'
+                                    : exp.splits.length == members.length
+                                        ? 'Split among all ${members.length}'
+                                        : 'Split among ${exp.splits.length} members';
+
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  elevation: 0.5,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: ListTile(
+                                    onTap: () => _showExpenseReceiptSheet(exp),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 6,
+                                    ),
+                                    leading: CircleAvatar(
+                                      backgroundColor:
+                                          catColor.withValues(alpha: 0.15),
+                                      child: Icon(
+                                        _getCategoryIcon(exp.category),
+                                        color: catColor,
+                                      ),
+                                    ),
+                                    title: Text(
+                                      exp.title,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      exp.isSettlement
+                                          ? '✅ $splitText'
+                                          : 'Paid by $payerName • $splitText',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    trailing: Text(
+                                      '₹${exp.amount.toStringAsFixed(0)}',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                        color: exp.isSettlement
+                                            ? Colors.green
+                                            : null,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+
+                // TAB 2: MEMBERS, UPI IDs & BALANCES
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: TextField(
+                              controller: _memberNameCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'Friend name...',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 3,
+                            child: TextField(
+                              controller: _memberUpiCtrl,
+                              onSubmitted: (_) => _addMember(),
+                              decoration: const InputDecoration(
+                                hintText: 'UPI ID (optional)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: _addMember,
+                            child: const Icon(Icons.person_add),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: ListView.builder(
+                          itemCount: members.length,
+                          itemBuilder: (context, idx) {
+                            final m = members[idx];
+                            final bal = balances[m.id] ?? 0.0;
+                            final paid = paidMap[m.id] ?? 0.0;
+                            final share = shareMap[m.id] ?? 0.0;
+                            final isPos = bal > 0.5;
+                            final isNeg = bal < -0.5;
+
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: ListTile(
+                                onTap: () => _editMemberUpiDialog(m),
+                                leading: CircleAvatar(
+                                  child: Text(
+                                    m.name.isNotEmpty
+                                        ? m.name[0].toUpperCase()
+                                        : '?',
+                                  ),
+                                ),
+                                title: Text(
+                                  m.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Paid ₹${paid.toStringAsFixed(0)} • Share ₹${share.toStringAsFixed(0)}'
+                                  '${m.upiId != null ? '\nUPI: ${m.upiId}' : '\nTap to add UPI ID'}',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                isThreeLine: true,                         
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isPos
+                                            ? Colors.green
+                                                .withValues(alpha: 0.14)
+                                            : isNeg
+                                                ? Colors.red
+                                                    .withValues(alpha: 0.14)
+                                                : Colors.grey
+                                                    .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: Text(
+                                        isPos
+                                            ? '+₹${bal.toStringAsFixed(0)}'
+                                            : isNeg
+                                                ? '-₹${bal.abs().toStringAsFixed(0)}'
+                                                : 'Settled',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12,
+                                          color: isPos
+                                              ? Colors.green.shade700
+                                              : isNeg
+                                                  ? Colors.red.shade700
+                                                  : Colors.grey,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Remove Member',
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        color: Colors.redAccent,
+                                        size: 20,
+                                      ),
+                                      onPressed: () => _deleteMember(m),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // TAB 3: ANALYTICS & DONUT CHART
+                SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 88),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Card(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Column(
+                            children: [
+                              const Text(
+                                'Spending Breakdown',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              SizedBox(
+                                width: 170,
+                                height: 170,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    CustomPaint(
+                                      size: const Size(170, 170),
+                                      painter: DonutChartPainter(
+                                        values: sortedCats
+                                            .map((e) => e.value)
+                                            .toList(),
+                                        colors: sortedCats
+                                            .map(
+                                              (e) => _getCategoryColor(e.key),
+                                            )
+                                            .toList(),
+                                        emptyColor:
+                                            Colors.grey.withValues(alpha: 0.2),
+                                      ),
+                                    ),
+                                    Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Text(
+                                          'TOTAL',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: Colors.grey,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Text(
+                                          '₹${totalSpend.toStringAsFixed(0)}',
+                                          style: const TextStyle(
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              if (sortedCats.isEmpty)
+                                const Text(
+                                  'Add expenses to see category insights!',
+                                  style: TextStyle(color: Colors.grey),
+                                )
+                              else
+                                ...sortedCats.map((entry) {
+                                  final pct = totalSpend > 0
+                                      ? (entry.value / totalSpend) * 100
+                                      : 0.0;
+                                  final color = _getCategoryColor(entry.key);
+
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 12),
+                                    child: Column(
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Icon(
+                                                  _getCategoryIcon(entry.key),
+                                                  size: 16,
+                                                  color: color,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Text(
+                                                  entry.key,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            Text(
+                                              '₹${entry.value.toStringAsFixed(0)} (${pct.toStringAsFixed(0)}%)',
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                          child: LinearProgressIndicator(
+                                            value: pct / 100,
+                                            minHeight: 7,
+                                            color: color,
+                                            backgroundColor:
+                                                color.withValues(alpha: 0.15),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Card(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      '🏆 TOP SPENDER',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.amber,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      topSpenderName,
+                                      style: const TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Paid ₹${topSpenderAmount.toStringAsFixed(0)}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Card(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      '🧾 BIGGEST BILL',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.indigoAccent,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      biggestExpense != null
+                                          ? '₹${biggestExpense.amount.toStringAsFixed(0)}'
+                                          : '—',
+                                      style: const TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      biggestExpense?.title ?? 'No expenses',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // TAB 4: SETTLE UP + UPI PAYMENT SHEET
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: settlements.isEmpty
+                            ? const Center(
+                                child: Text(
+                                  '🎉 All debts are settled!',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                itemCount: settlements.length,
+                                itemBuilder: (context, idx) {
+                                  final t = settlements[idx];
+                                  return Card(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 12,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    Flexible(
+                                                      child: Text(
+                                                        t.fromName,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                          fontSize: 15,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const Padding(
+                                                      padding:
+                                                          EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                      ),
+                                                      child: Icon(
+                                                        Icons
+                                                            .arrow_forward_rounded,
+                                                        size: 18,
+                                                        color:
+                                                            Color(0xFF4338CA),
+                                                      ),
+                                                    ),
+                                                    Flexible(
+                                                      child: Text(
+                                                        t.toName,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                          fontSize: 15,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  '₹${t.amount.toStringAsFixed(0)}'
+                                                  '${t.toUpiId != null ? ' • ${t.toUpiId}' : ''}',
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w800,
+                                                    fontSize: 15,
+                                                    color: Color(0xFF059669),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          FilledButton.tonalIcon(
+                                            onPressed: () =>
+                                                _showUpiPaymentSheet(t),
+                                            icon: const Icon(
+                                              Icons.qr_code_2,
+                                              size: 18,
+                                            ),
+                                            label: const Text('Pay / Settle'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF10B981),
+                          padding: const EdgeInsets.all(16),
+                        ),
+                        onPressed: () => _copyWhatsAppSummary(settlements),
+                        icon: const Icon(Icons.copy),
+                        label: const Text(
+                          'Copy Summary for WhatsApp',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showAddExpenseSheet,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Expense'),
+      ),
+    );
+  }
+}
