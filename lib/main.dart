@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'usp_features.dart';
 
 void main() {
   runApp(const TripSplitterApp());
@@ -288,7 +289,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       expenses: [
         Expense(
           id: 'e1',
-          title: 'TripTab',
+          title: 'Beach Shack Dinner',
           amount: 4200,
           paidById: 'm1',
           splits: {'m1': 1050, 'm2': 1050, 'm3': 1050, 'm4': 1050},
@@ -297,7 +298,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         ),
         Expense(
           id: 'e2',
-          title: 'TripTab',
+          title: 'Hotel / Villa Stay',
           amount: 7200,
           paidById: 'm2',
           splits: {'m1': 1800, 'm2': 1800, 'm3': 1800, 'm4': 1800},
@@ -306,7 +307,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         ),
         Expense(
           id: 'e3',
-          title: 'TripTab',
+          title: 'Scooter & Cab',
           amount: 1800,
           paidById: 'm3',
           splits: {'m1': 600, 'm3': 600, 'm4': 600},
@@ -315,7 +316,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         ),
         Expense(
           id: 'e4',
-          title: 'TripTab',
+          title: 'Water Sports',
           amount: 1600,
           paidById: 'm4',
           splits: {'m1': 533.33, 'm3': 533.33, 'm4': 533.34},
@@ -567,7 +568,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                     ),
                   ),
                   Text(
-                    '₹${exp.amount.toStringAsFixed(0)}',
+                    '\u20B9${exp.amount.toStringAsFixed(0)}',
                     style: const TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w800,
@@ -608,7 +609,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         ],
                       ),
                       Text(
-                        '₹${entry.value.toStringAsFixed(0)}',
+                        '\u20B9${entry.value.toStringAsFixed(0)}',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ],
@@ -639,183 +640,23 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   }
 
   void _showUpiPaymentSheet(Transfer transfer) {
-    final upiCtrl = TextEditingController(text: transfer.toUpiId ?? '');
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final cleanUpi = upiCtrl.text.trim();
-            final amtStr = transfer.amount.toStringAsFixed(2);
-            final encodedName = Uri.encodeComponent(transfer.toName);
-            final encodedNote =
-                Uri.encodeComponent('${_currentTrip.name} Split');
-            final upiLink = cleanUpi.isNotEmpty
-                ? 'upi://pay?pa=$cleanUpi&pn=$encodedName&am=$amtStr&cu=INR&tn=$encodedNote'
-                : '';
-
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-                left: 20,
-                right: 20,
-                top: 20,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Pay ${transfer.toName}',
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          '${transfer.fromName} ➔ ${transfer.toName}',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '₹${transfer.amount.toStringAsFixed(0)}',
-                          style: const TextStyle(
-                            fontSize: 32,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF059669),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: upiCtrl,
-                    onChanged: (_) => setModalState(() {}),
-                    decoration: InputDecoration(
-                      labelText: "${transfer.toName}'s UPI ID",
-                      hintText: 'e.g. name@okicici or 9876543210@ybl',
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.account_balance_wallet),
-                      suffixIcon: IconButton(
-                        tooltip: 'Save UPI ID',
-                        icon: const Icon(Icons.save_outlined),
-                        onPressed: () {
-                          final receiver = _memberById(transfer.toId);
-                          if (receiver != null) {
-                            setState(() {
-                              receiver.upiId =
-                                  cleanUpi.isEmpty ? null : cleanUpi;
-                            });
-                            _saveToStorage();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Saved UPI ID for ${transfer.toName} ✅',
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (cleanUpi.isNotEmpty) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              final receiver = _memberById(transfer.toId);
-                              if (receiver != null) {
-                                setState(() => receiver.upiId = cleanUpi);
-                                _saveToStorage();
-                              }
-                              Clipboard.setData(ClipboardData(text: cleanUpi));
-                              Navigator.pop(ctx);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Copied UPI ID: $cleanUpi 📋'),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.copy, size: 18),
-                            label: const Text('Copy UPI ID'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              final receiver = _memberById(transfer.toId);
-                              if (receiver != null) {
-                                setState(() => receiver.upiId = cleanUpi);
-                                _saveToStorage();
-                              }
-                              Clipboard.setData(ClipboardData(text: upiLink));
-                              Navigator.pop(ctx);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Copied UPI Payment Link! Paste in browser/notes 🔗',
-                                  ),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.link, size: 18),
-                            label: const Text('Copy Pay Link'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF4338CA),
-                      padding: const EdgeInsets.all(15),
-                    ),
-                    onPressed: () {
-                      final receiver = _memberById(transfer.toId);
-                      if (receiver != null && cleanUpi.isNotEmpty) {
-                        receiver.upiId = cleanUpi;
-                      }
-                      Navigator.pop(ctx);
-                      _recordSettlementPayment(transfer);
-                    },
-                    icon: const Icon(Icons.check_circle),
-                    label: const Text('Confirm & Mark Paid'),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
+    showUpiQrSheet(
+      context,
+      fromName: transfer.fromName,
+      toName: transfer.toName,
+      amount: transfer.amount,
+      tripName: _currentTrip.name,
+      initialUpiId: transfer.toUpiId ?? '',
+      onUpiChanged: (val) {
+        final receiver = _memberById(transfer.toId);
+        if (receiver != null) {
+          setState(() {
+            receiver.upiId = val.isEmpty ? null : val;
+          });
+          _saveToStorage();
+        }
       },
+      onMarkPaid: () => _recordSettlementPayment(transfer),
     );
   }
 
@@ -860,7 +701,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         0,
         Expense(
           id: 'settle_${DateTime.now().millisecondsSinceEpoch}',
-          title: 'TripTab',
+          title: 'Paid ${transfer.toName}',
           amount: transfer.amount,
           paidById: transfer.fromId,
           splits: {transfer.toId: transfer.amount},
@@ -874,7 +715,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Marked ₹${transfer.amount.toStringAsFixed(0)} paid (${transfer.fromName} ➔ ${transfer.toName}) ✅',
+          'Marked \u20B9${transfer.amount.toStringAsFixed(0)} paid (${transfer.fromName} ➔ ${transfer.toName}) ✅',
         ),
       ),
     );
@@ -947,7 +788,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         subtitle: Text(
-                          '${trip.members.length} members • ₹${tripTotal.toStringAsFixed(0)} spent',
+                          '${trip.members.length} members • \u20B9${tripTotal.toStringAsFixed(0)} spent',
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1137,6 +978,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     });
     _saveToStorage();
   }
+
   void _deleteMember(Member member) {
     if (_currentTrip.members.length <= 1) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1220,9 +1062,9 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   void _copyWhatsAppSummary(List<Transfer> settlements) {
     final buffer = StringBuffer();
     buffer.writeln('*${_currentTrip.name} — Expense Summary*');
-    buffer.writeln('Total Spend: ₹${totalSpend.toStringAsFixed(0)}');
+    buffer.writeln('Total Spend: \u20B9${totalSpend.toStringAsFixed(0)}');
     buffer.writeln(
-      'Per Person Avg: ₹${perPersonAvg.toStringAsFixed(0)} (${_currentTrip.members.length} members)\n',
+      'Per Person Avg: \u20B9${perPersonAvg.toStringAsFixed(0)} (${_currentTrip.members.length} members)\n',
     );
 
     if (settlements.isEmpty) {
@@ -1231,7 +1073,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       buffer.writeln('*Smart Settle Plan:*');
       for (var t in settlements) {
         buffer.writeln(
-          '• ${t.fromName} ➔ ${t.toName} : ₹${t.amount.toStringAsFixed(0)}',
+          '• ${t.fromName} ➔ ${t.toName} : \u20B9${t.amount.toStringAsFixed(0)}',
         );
         if (t.toUpiId != null && t.toUpiId!.isNotEmpty) {
           buffer.writeln('   UPI: ${t.toUpiId}');
@@ -1330,7 +1172,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                       ),
                       onChanged: (_) => setModalState(() {}),
                       decoration: const InputDecoration(
-                        labelText: 'Total Amount (₹)',
+                        labelText: 'Total Amount (\u20B9)',
                         border: OutlineInputBorder(),
                         prefixIcon: Icon(Icons.currency_rupee),
                       ),
@@ -1384,7 +1226,10 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         SegmentedButton<bool>(
                           segments: const [
                             ButtonSegment(value: false, label: Text('Equal')),
-                            ButtonSegment(value: true, label: Text('Custom ₹')),
+                            ButtonSegment(
+                              value: true,
+                              label: Text('Custom \u20B9'),
+                            ),
                           ],
                           selected: {isCustomSplit},
                           onSelectionChanged: (val) {
@@ -1401,7 +1246,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
                           child: Text(
-                            '₹${perHead.toStringAsFixed(0)} / person (${selectedEqualIds.length} selected)',
+                            '\u20B9${perHead.toStringAsFixed(0)} / person (${selectedEqualIds.length} selected)',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -1442,8 +1287,8 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         ),
                         child: Text(
                           isCustomValid
-                              ? '✅ Exact match: ₹${totalAmt.toStringAsFixed(0)}'
-                              : 'Remaining to assign: ₹${remainingCustom.toStringAsFixed(0)}',
+                              ? '✅ Exact match: \u20B9${totalAmt.toStringAsFixed(0)}'
+                              : 'Remaining to assign: \u20B9${remainingCustom.toStringAsFixed(0)}',
                           style: TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
@@ -1478,7 +1323,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                   ),
                                   onChanged: (_) => setModalState(() {}),
                                   decoration: const InputDecoration(
-                                    prefixText: '₹',
+                                    prefixText: '\u20B9',
                                     hintText: '0',
                                     isDense: true,
                                     border: OutlineInputBorder(),
@@ -1629,6 +1474,28 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         ),
         actions: [
           IconButton(
+            tooltip: 'TripTab Wrapped',
+            icon: const Icon(Icons.auto_awesome_rounded),
+            onPressed: () {
+              showTripTabWrapped(
+                context,
+                tripName: _currentTrip.name,
+                members: members.map((m) => m.name).toList(),
+                expenses: _realExpenses
+                    .map(
+                      (e) => WrappedExpenseItem(
+                        title: e.title,
+                        amount: e.amount,
+                        category: e.category,
+                        paidBy: _memberNameById(e.paidById),
+                      ),
+                    )
+                    .toList(),
+                optimizedTransfers: settlements.length,
+              );
+            },
+          ),
+          IconButton(
             tooltip: 'Toggle Theme',
             icon: Icon(
               widget.isDarkMode ? Icons.light_mode : Icons.dark_mode,
@@ -1703,7 +1570,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
-                        '₹${perPersonAvg.toStringAsFixed(0)} / person',
+                        '\u20B9${perPersonAvg.toStringAsFixed(0)} / person',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
@@ -1715,7 +1582,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '₹${totalSpend.toStringAsFixed(0)}',
+                  '\u20B9${totalSpend.toStringAsFixed(0)}',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 32,
@@ -1781,9 +1648,9 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                             ),
                             Text(
                               isPos
-                                  ? '+₹${bal.toStringAsFixed(0)}'
+                                  ? '+\u20B9${bal.toStringAsFixed(0)}'
                                   : isNeg
-                                      ? '-₹${bal.abs().toStringAsFixed(0)}'
+                                      ? '-\u20B9${bal.abs().toStringAsFixed(0)}'
                                       : 'Settled',
                               style: TextStyle(
                                 color: isPos
@@ -1823,132 +1690,173 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             child: TabBarView(
               controller: _tabController,
               children: [
-                // TAB 1: EXPENSES + SEARCH + RECEIPT TAP
-                Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-                      child: TextField(
-                        controller: _searchCtrl,
-                        onChanged: (val) => setState(() => _searchQuery = val),
-                        decoration: InputDecoration(
-                          hintText: 'Search expense or payer...',
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () {
-                                    _searchCtrl.clear();
-                                    setState(() => _searchQuery = '');
-                                  },
-                                )
-                              : null,
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 10,
-                            horizontal: 12,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      height: 48,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 6,
-                        ),
-                        scrollDirection: Axis.horizontal,
-                        itemCount: categories.length,
-                        separatorBuilder: (context, index) =>
-                            const SizedBox(width: 8),
-                        itemBuilder: (context, idx) {
-                          final cat = categories[idx];
-                          return ChoiceChip(
-                            label: Text(cat),
-                            selected: _selectedFilter == cat,
-                            onSelected: (_) =>
-                                setState(() => _selectedFilter = cat),
+                // TAB 1: SMART QUICK-ADD + SEARCH + EXPENSES LIST
+                CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: SmartQuickAddCard(
+                        members: members.map((m) => m.name).toList(),
+                        defaultPayer:
+                            members.isNotEmpty ? members.first.name : null,
+                        onAdd: (item) {
+                          if (members.isEmpty) return;
+                          final payer = members.firstWhere(
+                            (m) =>
+                                m.name.toLowerCase() ==
+                                item.paidBy.toLowerCase(),
+                            orElse: () => members.first,
                           );
+                          final share = item.amount / members.length;
+                          final splits = <String, double>{
+                            for (final m in members) m.id: share,
+                          };
+                          setState(() {
+                            _currentTrip.expenses.insert(
+                              0,
+                              Expense(
+                                id: 'exp_${DateTime.now().millisecondsSinceEpoch}',
+                                title: item.title,
+                                amount: item.amount,
+                                paidById: payer.id,
+                                splits: splits,
+                                category: item.category,
+                                date: DateTime.now(),
+                              ),
+                            );
+                          });
+                          _saveToStorage();
                         },
                       ),
                     ),
-                    Expanded(
-                      child: filteredExpenses.isEmpty
-                          ? const Center(
-                              child: Text(
-                                'No matching expenses found.',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                            )
-                          : ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(
-                                16,
-                                4,
-                                16,
-                                88,
-                              ),
-                              itemCount: filteredExpenses.length,
-                              itemBuilder: (context, idx) {
-                                final exp = filteredExpenses[idx];
-                                final payerName = _memberNameById(exp.paidById);
-                                final catColor = _getCategoryColor(exp.category);
-                                final splitText = exp.isSettlement
-                                    ? 'Settlement payment'
-                                    : exp.splits.length == members.length
-                                        ? 'Split among all ${members.length}'
-                                        : 'Split among ${exp.splits.length} members';
-
-                                return Card(
-                                  margin: const EdgeInsets.only(bottom: 10),
-                                  elevation: 0.5,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                  ),
-                                  child: ListTile(
-                                    onTap: () => _showExpenseReceiptSheet(exp),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 6,
-                                    ),
-                                    leading: CircleAvatar(
-                                      backgroundColor:
-                                          catColor.withValues(alpha: 0.15),
-                                      child: Icon(
-                                        _getCategoryIcon(exp.category),
-                                        color: catColor,
-                                      ),
-                                    ),
-                                    title: Text(
-                                      exp.title,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      exp.isSettlement
-                                          ? '✅ $splitText'
-                                          : 'Paid by $payerName • $splitText',
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    trailing: Text(
-                                      '₹${exp.amount.toStringAsFixed(0)}',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                        color: exp.isSettlement
-                                            ? Colors.green
-                                            : null,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onChanged: (val) =>
+                              setState(() => _searchQuery = val),
+                          decoration: InputDecoration(
+                            hintText: 'Search expense or payer...',
+                            prefixIcon: const Icon(Icons.search, size: 20),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 18),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _searchQuery = '');
+                                    },
+                                  )
+                                : null,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                              horizontal: 12,
                             ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: 48,
+                        child: ListView.separated(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 6,
+                          ),
+                          scrollDirection: Axis.horizontal,
+                          itemCount: categories.length,
+                          separatorBuilder: (context, index) =>
+                              const SizedBox(width: 8),
+                          itemBuilder: (context, idx) {
+                            final cat = categories[idx];
+                            return ChoiceChip(
+                              label: Text(cat),
+                              selected: _selectedFilter == cat,
+                              onSelected: (_) =>
+                                  setState(() => _selectedFilter = cat),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                    if (filteredExpenses.isEmpty)
+                      const SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Text(
+                            'No matching expenses found.',
+                            style: TextStyle(color: Colors.grey),
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, idx) {
+                              final exp = filteredExpenses[idx];
+                              final payerName = _memberNameById(exp.paidById);
+                              final catColor = _getCategoryColor(exp.category);
+                              final splitText = exp.isSettlement
+                                  ? 'Settlement payment'
+                                  : exp.splits.length == members.length
+                                      ? 'Split among all ${members.length}'
+                                      : 'Split among ${exp.splits.length} members';
+
+                              return Card(
+                                margin: const EdgeInsets.only(bottom: 10),
+                                elevation: 0.5,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: ListTile(
+                                  onTap: () => _showExpenseReceiptSheet(exp),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 6,
+                                  ),
+                                  leading: CircleAvatar(
+                                    backgroundColor:
+                                        catColor.withValues(alpha: 0.15),
+                                    child: Icon(
+                                      _getCategoryIcon(exp.category),
+                                      color: catColor,
+                                    ),
+                                  ),
+                                  title: Text(
+                                    exp.title,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    exp.isSettlement
+                                        ? '✅ $splitText'
+                                        : 'Paid by $payerName • $splitText',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  trailing: Text(
+                                    '\u20B9${exp.amount.toStringAsFixed(0)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                      color: exp.isSettlement
+                                          ? Colors.green
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                            childCount: filteredExpenses.length,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
 
@@ -2023,11 +1931,11 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                   ),
                                 ),
                                 subtitle: Text(
-                                  'Paid ₹${paid.toStringAsFixed(0)} • Share ₹${share.toStringAsFixed(0)}'
+                                  'Paid \u20B9${paid.toStringAsFixed(0)} • Share \u20B9${share.toStringAsFixed(0)}'
                                   '${m.upiId != null ? '\nUPI: ${m.upiId}' : '\nTap to add UPI ID'}',
                                   style: const TextStyle(fontSize: 12),
                                 ),
-                                isThreeLine: true,                         
+                                isThreeLine: true,
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -2049,9 +1957,9 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                       ),
                                       child: Text(
                                         isPos
-                                            ? '+₹${bal.toStringAsFixed(0)}'
+                                            ? '+\u20B9${bal.toStringAsFixed(0)}'
                                             : isNeg
-                                                ? '-₹${bal.abs().toStringAsFixed(0)}'
+                                                ? '-\u20B9${bal.abs().toStringAsFixed(0)}'
                                                 : 'Settled',
                                         style: TextStyle(
                                           fontWeight: FontWeight.bold,
@@ -2139,7 +2047,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                           ),
                                         ),
                                         Text(
-                                          '₹${totalSpend.toStringAsFixed(0)}',
+                                          '\u20B9${totalSpend.toStringAsFixed(0)}',
                                           style: const TextStyle(
                                             fontSize: 20,
                                             fontWeight: FontWeight.w800,
@@ -2188,7 +2096,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                               ],
                                             ),
                                             Text(
-                                              '₹${entry.value.toStringAsFixed(0)} (${pct.toStringAsFixed(0)}%)',
+                                              '\u20B9${entry.value.toStringAsFixed(0)} (${pct.toStringAsFixed(0)}%)',
                                               style: const TextStyle(
                                                 fontWeight: FontWeight.bold,
                                               ),
@@ -2245,7 +2153,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                       ),
                                     ),
                                     Text(
-                                      'Paid ₹${topSpenderAmount.toStringAsFixed(0)}',
+                                      'Paid \u20B9${topSpenderAmount.toStringAsFixed(0)}',
                                       style: const TextStyle(
                                         fontSize: 12,
                                         color: Colors.grey,
@@ -2278,7 +2186,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                     const SizedBox(height: 6),
                                     Text(
                                       biggestExpense != null
-                                          ? '₹${biggestExpense.amount.toStringAsFixed(0)}'
+                                          ? '\u20B9${biggestExpense.amount.toStringAsFixed(0)}'
                                           : '—',
                                       style: const TextStyle(
                                         fontSize: 18,
@@ -2305,7 +2213,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                   ),
                 ),
 
-                // TAB 4: SETTLE UP + UPI PAYMENT SHEET
+                // TAB 4: SETTLE UP + LIVE SCANNABLE UPI QR SHEET
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
                   child: Column(
@@ -2386,7 +2294,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(
-                                                  '₹${t.amount.toStringAsFixed(0)}'
+                                                  '\u20B9${t.amount.toStringAsFixed(0)}'
                                                   '${t.toUpiId != null ? ' • ${t.toUpiId}' : ''}',
                                                   style: const TextStyle(
                                                     fontWeight: FontWeight.w800,
