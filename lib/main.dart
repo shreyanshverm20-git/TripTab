@@ -6,24 +6,43 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'usp_features.dart';
 import 'extra_features.dart';
 
-void main() {
-  runApp(const TripSplitterApp());
+const String _themePrefsKey = 'triptab_dark_mode';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  final savedDarkMode = prefs.getBool(_themePrefsKey) ?? false;
+  runApp(TripSplitterApp(initialDarkMode: savedDarkMode));
 }
 
 class TripSplitterApp extends StatefulWidget {
-  const TripSplitterApp({super.key});
+  final bool initialDarkMode;
+
+  const TripSplitterApp({
+    super.key,
+    this.initialDarkMode = false,
+  });
 
   @override
   State<TripSplitterApp> createState() => _TripSplitterAppState();
 }
 
 class _TripSplitterAppState extends State<TripSplitterApp> {
-  bool _isDarkMode = false;
+  late bool _isDarkMode;
 
-  void _toggleTheme() {
+  @override
+  void initState() {
+    super.initState();
+    _isDarkMode = widget.initialDarkMode;
+  }
+
+  Future<void> _toggleTheme() async {
+    final nextMode = !_isDarkMode;
     setState(() {
-      _isDarkMode = !_isDarkMode;
+      _isDarkMode = nextMode;
     });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_themePrefsKey, nextMode);
   }
 
   @override
