@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'usp_features.dart';
+import 'extra_features.dart';
 
 void main() {
   runApp(const TripSplitterApp());
@@ -260,6 +261,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   final TextEditingController _memberNameCtrl = TextEditingController();
   final TextEditingController _memberUpiCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
+  final TripTabExtraStore _extraStore = TripTabExtraStore();
 
   List<Trip> _trips = [];
   int _activeTripIndex = 0;
@@ -272,7 +274,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 6, vsync: this);
     _loadFromStorage();
   }
 
@@ -329,6 +331,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
 
   Future<void> _loadFromStorage() async {
     final prefs = await SharedPreferences.getInstance();
+    await _extraStore.load();
     final rawJson = prefs.getString(_storageKey);
 
     if (rawJson != null && rawJson.isNotEmpty) {
@@ -340,11 +343,13 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         final savedIndex = (decoded['activeIndex'] as int?) ?? 0;
 
         if (tripList.isNotEmpty) {
+          if (!mounted) return;
           setState(() {
             _trips = tripList;
             _activeTripIndex = savedIndex.clamp(0, tripList.length - 1);
             _isLoading = false;
           });
+          await _runAutoBillsCatchUp();
           return;
         }
       } catch (_) {
@@ -352,12 +357,14 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       }
     }
 
+    if (!mounted) return;
     setState(() {
       _trips = [_createDefaultDemoTrip()];
       _activeTripIndex = 0;
       _isLoading = false;
     });
     await _saveToStorage();
+    await _runAutoBillsCatchUp();
   }
 
   Future<void> _saveToStorage() async {
@@ -367,6 +374,71 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       'trips': _trips.map((t) => t.toJson()).toList(),
     });
     await prefs.setString(_storageKey, payload);
+  }
+
+  void _insertGeneratedAutoBills(
+    String tripId,
+    List<GeneratedAutoBill> bills, {
+    bool showToast = true,
+  }) {
+    if (bills.isEmpty || !mounted) return;
+    final tripIdx = _trips.indexWhere((t) => t.id == tripId);
+    if (tripIdx < 0) return;
+
+    setState(() {
+      for (int i = 0; i < bills.length; i++) {
+        final b = bills[i];
+        _trips[tripIdx].expenses.insert(
+          0,
+          Expense(
+            id: 'auto_${DateTime.now().microsecondsSinceEpoch}_${i}_${b.ruleId}',
+            title: b.title,
+            amount: b.amount,
+            paidById: b.paidById,
+            splits: b.splits,
+            category: b.category,
+            date: b.dueDate,
+          ),
+        );
+      }
+    });
+    _saveToStorage();
+
+    if (showToast && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Logged ${bills.length} auto-bill(s) into ledger.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _runAutoBillsCatchUp() async {
+    int totalLogged = 0;
+    for (final trip in _trips) {
+      final members = trip.members
+          .map((m) => ExtraMemberInfo(id: m.id, name: m.name))
+          .toList();
+      final bills = await _extraStore.runDueBillsForTrip(
+        tripId: trip.id,
+        members: members,
+      );
+      if (bills.isNotEmpty) {
+        _insertGeneratedAutoBills(trip.id, bills, showToast: false);
+        totalLogged += bills.length;
+      }
+    }
+    if (totalLogged > 0 && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            'Auto-Bills: $totalLogged scheduled bill(s) added automatically.',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -525,6 +597,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   void _showExpenseReceiptSheet(Expense exp) {
     final payerName = _memberNameById(exp.paidById);
     final catColor = _getCategoryColor(exp.category);
+    final existingPin = _extraStore.tagFor(exp.id);
 
     showModalBottomSheet(
       context: context,
@@ -617,12 +690,44 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                 );
               }),
               const SizedBox(height: 16),
+              if (!exp.isSettlement) ...[
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    showTagExpenseLocationSheet(
+                      context,
+                      expenseTitle: exp.title,
+                      existingTag: existingPin,
+                      onSave: (tag) async {
+                        if (tag == null) {
+                          await _extraStore.removeTag(exp.id);
+                        } else {
+                          await _extraStore.setTag(exp.id, tag);
+                        }
+                        if (mounted) setState(() {});
+                      },
+                    );
+                  },
+                  icon: Icon(
+                    existingPin != null
+                        ? Icons.edit_location_alt_outlined
+                        : Icons.add_location_alt_outlined,
+                  ),
+                  label: Text(
+                    existingPin != null
+                        ? 'Map Pin: ${existingPin.spotName}'
+                        : 'Pin on Spend Map',
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               OutlinedButton.icon(
                 onPressed: () {
                   setState(() {
                     _currentTrip.expenses
                         .removeWhere((item) => item.id == exp.id);
                   });
+                  _extraStore.removeTag(exp.id);
                   _saveToStorage();
                   Navigator.pop(ctx);
                 },
@@ -1672,7 +1777,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             ),
           ),
 
-          // 4-TAB BAR
+          // 6-TAB BAR
           TabBar(
             controller: _tabController,
             isScrollable: true,
@@ -1682,6 +1787,11 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
               Tab(text: 'Members (${members.length})'),
               const Tab(text: 'Analytics 📊'),
               Tab(text: 'Settle Up (${settlements.length})'),
+              const Tab(text: 'Map'),
+              Tab(
+                text:
+                    'Auto-Bills (${_extraStore.activeRuleCount(_currentTrip.id)})',
+              ),
             ],
           ),
 
@@ -2338,6 +2448,39 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                       ),
                     ],
                   ),
+                ),
+
+                // TAB 5: TRIP SPEND MAP
+                TripSpendMapTab(
+                  tripId: _currentTrip.id,
+                  tripName: _currentTrip.name,
+                  expenses: _realExpenses
+                      .map(
+                        (e) => ExtraExpenseInfo(
+                          id: e.id,
+                          title: e.title,
+                          amount: e.amount,
+                          category: e.category,
+                          paidByName: _memberNameById(e.paidById),
+                          date: e.date,
+                        ),
+                      )
+                      .toList(),
+                  store: _extraStore,
+                  onStoreChanged: () => setState(() {}),
+                ),
+
+                // TAB 6: FLATMATE / HOSTEL AUTO-BILLS
+                AutoBillsTab(
+                  tripId: _currentTrip.id,
+                  tripName: _currentTrip.name,
+                  members: members
+                      .map((m) => ExtraMemberInfo(id: m.id, name: m.name))
+                      .toList(),
+                  store: _extraStore,
+                  onGenerateExpenses: (bills) =>
+                      _insertGeneratedAutoBills(_currentTrip.id, bills),
+                  onStoreChanged: () => setState(() {}),
                 ),
               ],
             ),
