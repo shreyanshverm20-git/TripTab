@@ -297,57 +297,6 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     _loadFromStorage();
   }
 
-  Trip _createDefaultDemoTrip() {
-    return Trip(
-      id: 'trip_demo_1',
-      name: 'Goa Trip 🌴',
-      members: [
-        Member(id: 'm1', name: 'Aman', upiId: 'aman@okicici'),
-        Member(id: 'm2', name: 'Neha', upiId: 'neha@okaxis'),
-        Member(id: 'm3', name: 'Rahul'),
-        Member(id: 'm4', name: 'Rohan'),
-      ],
-      expenses: [
-        Expense(
-          id: 'e1',
-          title: 'Beach Shack Dinner',
-          amount: 4200,
-          paidById: 'm1',
-          splits: {'m1': 1050, 'm2': 1050, 'm3': 1050, 'm4': 1050},
-          category: 'Food',
-          date: DateTime.now().subtract(const Duration(hours: 4)),
-        ),
-        Expense(
-          id: 'e2',
-          title: 'Hotel / Villa Stay',
-          amount: 7200,
-          paidById: 'm2',
-          splits: {'m1': 1800, 'm2': 1800, 'm3': 1800, 'm4': 1800},
-          category: 'Stay',
-          date: DateTime.now().subtract(const Duration(hours: 24)),
-        ),
-        Expense(
-          id: 'e3',
-          title: 'Scooter & Cab',
-          amount: 1800,
-          paidById: 'm3',
-          splits: {'m1': 600, 'm3': 600, 'm4': 600},
-          category: 'Travel',
-          date: DateTime.now().subtract(const Duration(days: 1)),
-        ),
-        Expense(
-          id: 'e4',
-          title: 'Water Sports',
-          amount: 1600,
-          paidById: 'm4',
-          splits: {'m1': 533.33, 'm3': 533.33, 'm4': 533.34},
-          category: 'Fun',
-          date: DateTime.now().subtract(const Duration(days: 2)),
-        ),
-      ],
-    );
-  }
-
   Future<void> _loadFromStorage() async {
     final prefs = await SharedPreferences.getInstance();
     await _extraStore.load();
@@ -372,18 +321,17 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
           return;
         }
       } catch (_) {
-        // Fallback to demo trip if storage data cannot be parsed
+        // Fallback to empty state if storage data cannot be parsed
       }
     }
 
     if (!mounted) return;
     setState(() {
-      _trips = [_createDefaultDemoTrip()];
+      _trips = [];
       _activeTripIndex = 0;
       _isLoading = false;
     });
     await _saveToStorage();
-    await _runAutoBillsCatchUp();
   }
 
   Future<void> _saveToStorage() async {
@@ -971,7 +919,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
 
   void _showCreateTripDialog() {
     final nameCtrl = TextEditingController();
-    final membersCtrl = TextEditingController(text: 'Aman, Neha, Rahul');
+    final membersCtrl = TextEditingController();
 
     showDialog(
       context: context,
@@ -994,7 +942,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
               controller: membersCtrl,
               decoration: const InputDecoration(
                 labelText: 'Members (comma separated)',
-                hintText: 'Aman, Neha, Rahul',
+                hintText: 'e.g. Friend 1, Friend 2, Friend 3',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -1530,6 +1478,79 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     if (_isLoading) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_trips.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          title: const Text(
+            'TripTab',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          actions: [
+            IconButton(
+              tooltip: 'Toggle Theme',
+              icon: Icon(
+                widget.isDarkMode ? Icons.light_mode : Icons.dark_mode,
+              ),
+              onPressed: widget.onToggleTheme,
+            ),
+          ],
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircleAvatar(
+                  radius: 36,
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.12),
+                  child: Icon(
+                    Icons.luggage_rounded,
+                    size: 38,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'Welcome to TripTab',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Create your first trip, hostel group, or flatmate ledger. Everything stays offline on your phone.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, color: Colors.grey),
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 14,
+                    ),
+                  ),
+                  onPressed: _showCreateTripDialog,
+                  icon: const Icon(Icons.add),
+                  label: const Text(
+                    'Create Your First Trip',
+                    style: TextStyle(fontSize: 16),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
 

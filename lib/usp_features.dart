@@ -1276,7 +1276,6 @@ class _UpiQrSheetState extends State<UpiQrSheet> {
       RegExp(r'^[a-zA-Z0-9.\-_]{2,}@[a-zA-Z]{2,}$');
 
   late final TextEditingController _upiController;
-  bool _demoOneRupee = false;
 
   @override
   void initState() {
@@ -1295,12 +1294,11 @@ class _UpiQrSheetState extends State<UpiQrSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final upiId = _upiController.text.trim();
     final isValid = _upiRegex.hasMatch(upiId);
-    final activeAmount = _demoOneRupee ? 1.0 : widget.amount;
     final upiUri = isValid
         ? UpiQrSheet.buildUpiUri(
             upiId: upiId,
             payeeName: widget.toName,
-            amount: activeAmount,
+            amount: widget.amount,
             note: 'TripTab ${widget.tripName}',
           )
         : '';
@@ -1354,7 +1352,7 @@ class _UpiQrSheetState extends State<UpiQrSheet> {
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
-                  '\u20B9${activeAmount.toStringAsFixed(activeAmount % 1 == 0 ? 0 : 2)}',
+                  '\u20B9${widget.amount.toStringAsFixed(widget.amount % 1 == 0 ? 0 : 2)}',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 15,
@@ -1385,23 +1383,6 @@ class _UpiQrSheetState extends State<UpiQrSheet> {
               isDense: true,
             ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ChoiceChip(
-                label: Text('Exact \u20B9${widget.amount.toStringAsFixed(0)}'),
-                selected: !_demoOneRupee,
-                onSelected: (_) => setState(() => _demoOneRupee = false),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: const Text('Demo Test \u20B91'),
-                selected: _demoOneRupee,
-                onSelected: (_) => setState(() => _demoOneRupee = true),
-              ),
-            ],
-          ),
           const SizedBox(height: 14),
           Container(
             padding: const EdgeInsets.all(12),
@@ -1425,7 +1406,7 @@ class _UpiQrSheetState extends State<UpiQrSheet> {
                     backgroundColor: Colors.white,
                     errorCorrectionLevel: QrErrorCorrectLevel.M,
                     padding: const EdgeInsets.all(12),
-                    errorStateBuilder: (_, __) => const SizedBox(
+                    errorStateBuilder: (_, _) => const SizedBox(
                       width: 205,
                       height: 205,
                       child: Center(
