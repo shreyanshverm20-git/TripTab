@@ -127,7 +127,7 @@ class PresetSpot {
   const PresetSpot(this.region, this.name, this.lat, this.lng);
 }
 
-// Approximate coordinates for quick offline pinning and demos
+// Approximate coordinates for quick offline pinning
 const List<PresetSpot> kPresetSpots = [
   // Agra
   PresetSpot('Agra', 'Taj Mahal', 27.1751, 78.0421),
@@ -431,38 +431,6 @@ class TripTabExtraStore {
   Future<void> removeTag(String expenseId) async {
     _locationTags.remove(expenseId);
     await save();
-  }
-
-  Future<int> autoTagDemoSpots({
-    required String tripName,
-    required List<ExtraExpenseInfo> untaggedExpenses,
-  }) async {
-    if (untaggedExpenses.isEmpty) return 0;
-    final lower = tripName.toLowerCase();
-    String region = 'Jaipur';
-    if (lower.contains('agra') || lower.contains('taj')) {
-      region = 'Agra';
-    } else if (lower.contains('goa')) {
-      region = 'Goa';
-    } else if (lower.contains('manali') || lower.contains('kasol')) {
-      region = 'Manali';
-    }
-
-    final pool = kPresetSpots.where((s) => s.region == region).toList();
-    if (pool.isEmpty) return 0;
-
-    int count = 0;
-    for (int i = 0; i < untaggedExpenses.length; i++) {
-      final preset = pool[i % pool.length];
-      _locationTags[untaggedExpenses[i].id] = ExpenseLocationTag(
-        spotName: preset.name,
-        lat: preset.lat,
-        lng: preset.lng,
-      );
-      count++;
-    }
-    await save();
-    return count;
   }
 
   // --- Auto-Bills ---
@@ -1290,30 +1258,6 @@ class _TripSpendMapTabState extends State<TripSpendMapTab> {
                               color: Colors.grey.shade600,
                             ),
                           ),
-                          if (untagged.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            FilledButton.tonalIcon(
-                              onPressed: () async {
-                                final pinned = await widget.store.autoTagDemoSpots(
-                                  tripName: widget.tripName,
-                                  untaggedExpenses: untagged,
-                                );
-                                if (!mounted) return;
-                                setState(() {});
-                                widget.onStoreChanged();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    behavior: SnackBarBehavior.floating,
-                                    content: Text(
-                                      'Pinned $pinned demo spots. Tap any pin to customize.',
-                                    ),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
-                              label: const Text('Quick Demo Pins'),
-                            ),
-                          ],
                         ],
                       ),
                     ),
@@ -1510,35 +1454,11 @@ class _TripSpendMapTabState extends State<TripSpendMapTab> {
 
         // Untagged Expenses Quick-Pin List
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'Untagged Bills (${untagged.length})',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-            ),
-            if (untagged.isNotEmpty)
-              TextButton.icon(
-                onPressed: () async {
-                  final count = await widget.store.autoTagDemoSpots(
-                    tripName: widget.tripName,
-                    untaggedExpenses: untagged,
-                  );
-                  if (!mounted) return;
-                  setState(() {});
-                  widget.onStoreChanged();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      behavior: SnackBarBehavior.floating,
-                      content: Text('Tagged $count bills with demo spots.'),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                label: const Text('Demo Fill'),
-              ),
-          ],
+        Text(
+          'Untagged Bills (${untagged.length})',
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
+        const SizedBox(height: 8),
         if (untagged.isEmpty)
           Card(
             shape: RoundedRectangleBorder(
