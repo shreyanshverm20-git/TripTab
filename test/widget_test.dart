@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trip_splitter/main.dart';
+import 'package:trip_splitter/services/local_profile_store.dart';
 
 void main() {
-  testWidgets('TripSplitterApp builds and shows empty welcome state', (
+  testWidgets('Fresh install shows OnboardingScreen first', (
     WidgetTester tester,
   ) async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -12,7 +15,31 @@ void main() {
     await tester.pumpWidget(const TripSplitterApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome to TripTab'), findsOneWidget);
+    expect(find.text('Your name'), findsOneWidget);
+    expect(find.text('Choose a username'), findsOneWidget);
+    expect(find.text('Continue offline for now'), findsOneWidget);
+  });
+
+  testWidgets('Returning user with saved profile skips onboarding', (
+    WidgetTester tester,
+  ) async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({
+      kLocalProfilePrefsKey: jsonEncode({
+        'id': 'u_saved',
+        'displayName': 'Rahul',
+        'username': 'rahul_saved',
+        'isLinked': false,
+        'isOfflineMode': false,
+      }),
+    });
+
+    await tester.pumpWidget(const TripSplitterApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose a username'), findsNothing);
     expect(find.text('Create Your First Trip'), findsOneWidget);
+    expect(find.text('@rahul_saved'), findsOneWidget);
+    expect(find.text('Back up your trips with Google'), findsOneWidget);
   });
 }

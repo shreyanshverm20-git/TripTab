@@ -5,6 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'usp_features.dart';
 import 'extra_features.dart';
+import 'core/online_models.dart';
+import 'core/trip_invite_service.dart';
+import 'services/local_profile_store.dart';
+import 'onboarding_screen.dart';
 
 const String _themePrefsKey = 'triptab_dark_mode';
 
@@ -12,15 +16,37 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   final savedDarkMode = prefs.getBool(_themePrefsKey) ?? false;
-  runApp(TripSplitterApp(initialDarkMode: savedDarkMode));
+  final profileStore = LocalProfileStore();
+  final savedProfile = await profileStore.load();
+  final bannerDismissed = await profileStore.isBackupBannerDismissed();
+  runApp(
+    TripSplitterApp(
+      initialDarkMode: savedDarkMode,
+      initialProfile: savedProfile,
+      profileLoaded: true,
+      initialBackupBannerDismissed: bannerDismissed,
+      profileStore: profileStore,
+      inviteService: createSharedMockInviteService(),
+    ),
+  );
 }
 
 class TripSplitterApp extends StatefulWidget {
   final bool initialDarkMode;
+  final UserProfile? initialProfile;
+  final bool profileLoaded;
+  final bool initialBackupBannerDismissed;
+  final LocalProfileStore? profileStore;
+  final TripInviteService? inviteService;
 
   const TripSplitterApp({
     super.key,
     this.initialDarkMode = false,
+    this.initialProfile,
+    this.profileLoaded = false,
+    this.initialBackupBannerDismissed = false,
+    this.profileStore,
+    this.inviteService,
   });
 
   @override
@@ -29,11 +55,56 @@ class TripSplitterApp extends StatefulWidget {
 
 class _TripSplitterAppState extends State<TripSplitterApp> {
   late bool _isDarkMode;
+  late final LocalProfileStore _profileStore;
+  late final TripInviteService _inviteService;
+  UserProfile? _profile;
+  late bool _profileLoaded;
+  late bool _backupBannerDismissed;
 
   @override
   void initState() {
     super.initState();
     _isDarkMode = widget.initialDarkMode;
+    _profileStore = widget.profileStore ?? LocalProfileStore();
+    _inviteService = widget.inviteService ?? createSharedMockInviteService();
+    _profile = widget.initialProfile;
+    _profileLoaded = widget.profileLoaded || widget.initialProfile != null;
+    _backupBannerDismissed = widget.initialBackupBannerDismissed;
+
+    if (!_profileLoaded) {
+      _loadProfile();
+    }
+  }
+
+  Future<void> _loadProfile() async {
+    final loadedProfile = await _profileStore.load();
+    final dismissed = await _profileStore.isBackupBannerDismissed();
+    if (!mounted) return;
+    setState(() {
+      _profile = loadedProfile;
+      _backupBannerDismissed = dismissed;
+      _profileLoaded = true;
+    });
+  }
+
+  Future<void> _handleProfileSaved(UserProfile profile) async {
+    await _profileStore.save(profile);
+    if (!mounted) return;
+    setState(() {
+      _profile = profile;
+      _profileLoaded = true;
+      if (!profile.isOfflineMode && !profile.isLinked) {
+        _backupBannerDismissed = false;
+      }
+    });
+    if (!profile.isOfflineMode && !profile.isLinked) {
+      await _profileStore.setBackupBannerDismissed(false);
+    }
+  }
+
+  Future<void> _dismissBackupBanner() async {
+    setState(() => _backupBannerDismissed = true);
+    await _profileStore.setBackupBannerDismissed(true);
   }
 
   Future<void> _toggleTheme() async {
@@ -47,6 +118,28 @@ class _TripSplitterAppState extends State<TripSplitterApp> {
 
   @override
   Widget build(BuildContext context) {
+    final Widget homeWidget;
+    if (!_profileLoaded) {
+      homeWidget = const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    } else if (_profile == null) {
+      homeWidget = OnboardingScreen(
+        inviteService: _inviteService,
+        onComplete: _handleProfileSaved,
+      );
+    } else {
+      homeWidget = TripDashboardScreen(
+        isDarkMode: _isDarkMode,
+        onToggleTheme: _toggleTheme,
+        profile: _profile!,
+        inviteService: _inviteService,
+        backupBannerDismissed: _backupBannerDismissed,
+        onDismissBackupBanner: _dismissBackupBanner,
+        onProfileUpdated: _handleProfileSaved,
+      );
+    }
+
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'TripTab',
@@ -72,10 +165,7 @@ class _TripSplitterAppState extends State<TripSplitterApp> {
         scaffoldBackgroundColor: const Color(0xFF0F172A),
         useMaterial3: true,
       ),
-      home: TripDashboardScreen(
-        isDarkMode: _isDarkMode,
-        onToggleTheme: _toggleTheme,
-      ),
+      home: homeWidget,
     );
   }
 }
@@ -261,11 +351,21 @@ class DonutChartPainter extends CustomPainter {
 class TripDashboardScreen extends StatefulWidget {
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
+  final UserProfile profile;
+  final TripInviteService inviteService;
+  final bool backupBannerDismissed;
+  final VoidCallback onDismissBackupBanner;
+  final ValueChanged<UserProfile> onProfileUpdated;
 
   const TripDashboardScreen({
     super.key,
     required this.isDarkMode,
     required this.onToggleTheme,
+    required this.profile,
+    required this.inviteService,
+    required this.backupBannerDismissed,
+    required this.onDismissBackupBanner,
+    required this.onProfileUpdated,
   });
 
   @override
@@ -1473,6 +1573,150 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     );
   }
 
+  bool get _shouldShowBackupBanner =>
+      !widget.profile.isOfflineMode &&
+      widget.profile.username != null &&
+      !widget.profile.isLinked &&
+      !widget.backupBannerDismissed;
+
+  void _showGoogleBackupDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Back up your trips with Google'),
+        content: const Text(
+          'Google sign-in will connect in the upcoming online update so your trips stay safely backed up across devices. Your data stays on this phone for now.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              widget.onDismissBackupBanner();
+            },
+            child: const Text('Dismiss'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Okay'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openClaimUsername() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (routeCtx) => OnboardingScreen(
+          inviteService: widget.inviteService,
+          initialProfile: widget.profile,
+          allowCancel: true,
+          onComplete: (updated) {
+            widget.onProfileUpdated(updated);
+            Navigator.of(routeCtx).pop();
+          },
+        ),
+      ),
+    );
+  }
+
+  void _showProfileSheet() {
+    final p = widget.profile;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(p.displayName),
+        content: Text(
+          p.isOfflineMode || p.username == null
+              ? 'You are using TripTab in offline mode. Claim a username anytime to get ready for shared trips.'
+              : 'Signed in as @${p.username}\nBackup: Not linked yet',
+        ),
+        actions: [
+          if (p.isOfflineMode || p.username == null)
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _openClaimUsername();
+              },
+              child: const Text('Claim username'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProfileChip() {
+    final p = widget.profile;
+    final label =
+        p.isOfflineMode || p.username == null ? 'Offline' : '@${p.username}';
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: ActionChip(
+        key: const ValueKey('profile_status_chip'),
+        visualDensity: VisualDensity.compact,
+        avatar: Icon(
+          p.isOfflineMode || p.username == null
+              ? Icons.cloud_off_rounded
+              : Icons.alternate_email_rounded,
+          size: 14,
+        ),
+        label: Text(
+          label,
+          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+        ),
+        onPressed: _showProfileSheet,
+      ),
+    );
+  }
+
+  Widget _buildBackupBanner() {
+    return Container(
+      key: const ValueKey('google_backup_banner'),
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF1E1B4B)
+            : const Color(0xFFEEF2FF),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFF4338CA).withValues(alpha: 0.25),
+        ),
+      ),
+      child: InkWell(
+        onTap: _showGoogleBackupDialog,
+        borderRadius: BorderRadius.circular(10),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.cloud_upload_outlined,
+              size: 20,
+              color: Color(0xFF4338CA),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'Back up your trips with Google',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('dismiss_backup_banner_button'),
+              tooltip: 'Dismiss',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close_rounded, size: 18),
+              onPressed: widget.onDismissBackupBanner,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -1491,6 +1735,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           actions: [
+            _buildProfileChip(),
             IconButton(
               tooltip: 'Toggle Theme',
               icon: Icon(
@@ -1500,56 +1745,63 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             ),
           ],
         ),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircleAvatar(
-                  radius: 36,
-                  backgroundColor: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: 0.12),
-                  child: Icon(
-                    Icons.luggage_rounded,
-                    size: 38,
-                    color: Theme.of(context).colorScheme.primary,
+        body: Column(
+          children: [
+            if (_shouldShowBackupBanner) _buildBackupBanner(),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 36,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.12),
+                        child: Icon(
+                          Icons.luggage_rounded,
+                          size: 38,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Welcome to TripTab',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Create your first trip, hostel group, or flatmate ledger. Everything stays offline on your phone.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 14, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 14,
+                          ),
+                        ),
+                        onPressed: _showCreateTripDialog,
+                        icon: const Icon(Icons.add),
+                        label: const Text(
+                          'Create Your First Trip',
+                          style: TextStyle(fontSize: 16),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 18),
-                const Text(
-                  'Welcome to TripTab',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Create your first trip, hostel group, or flatmate ledger. Everything stays offline on your phone.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 14, color: Colors.grey),
-                ),
-                const SizedBox(height: 24),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 14,
-                    ),
-                  ),
-                  onPressed: _showCreateTripDialog,
-                  icon: const Icon(Icons.add),
-                  label: const Text(
-                    'Create Your First Trip',
-                    style: TextStyle(fontSize: 16),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       );
     }
@@ -1618,6 +1870,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
           ),
         ),
         actions: [
+          _buildProfileChip(),
           IconButton(
             tooltip: 'TripTab Wrapped',
             icon: const Icon(Icons.auto_awesome_rounded),
@@ -1661,6 +1914,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       ),
       body: Column(
         children: [
+          if (_shouldShowBackupBanner) _buildBackupBanner(),
           // HERO SUMMARY CARD
           Container(
             margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
