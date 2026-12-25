@@ -81,6 +81,10 @@ abstract class TripInviteService {
     required String viewerUserId,
   });
 
+  Future<TripInviteSettings?> getTripInviteSettings({required String tripId});
+
+  Future<List<TripMemberSlot>> getTripMembers({required String tripId});
+
   /// Joins a trip via invite [code].
   ///
   /// When [claimMemberSlotId] is provided, claims an unclaimed guest slot.
@@ -452,6 +456,62 @@ class LocalMockTripInviteService implements TripInviteService {
       alreadyJoined: alreadyJoined,
       invitesEnabled: record.settings.invitesEnabled,
     );
+  }
+
+  /// Restores a previously saved local owner trip back into memory on startup.
+  ///
+  /// Safe to call repeatedly; existing trips with the same `tripId` are kept.
+  void restorePersistedTrip({
+    required TripInviteSettings settings,
+    required UserProfile owner,
+    Iterable<TripMemberSlot> existingMembers = const [],
+  }) {
+    if (_tripsById.containsKey(settings.tripId)) return;
+
+    _profilesById.putIfAbsent(owner.id, () => owner);
+    if (owner.username != null) {
+      _userIdByUsername.putIfAbsent(
+        normalizeUsername(owner.username!),
+        () => owner.id,
+      );
+    }
+
+    final memberList = existingMembers.isNotEmpty
+        ? existingMembers.toList()
+        : <TripMemberSlot>[
+            TripMemberSlot(
+              id: _nextId('slot'),
+              tripId: settings.tripId,
+              displayName: owner.displayName,
+              userId: owner.id,
+              username: owner.username,
+              status: MemberStatus.accepted,
+              role: MemberRole.owner,
+            ),
+          ];
+
+    _tripsById[settings.tripId] = _MockTripRecord(
+      settings: settings,
+      creatorId: owner.id,
+      members: memberList,
+    );
+    _tripIdByCode[normalizeInviteCode(settings.inviteCode)] = settings.tripId;
+  }
+
+  @override
+  Future<TripInviteSettings?> getTripInviteSettings({
+    required String tripId,
+  }) async {
+    return _tripsById[tripId]?.settings;
+  }
+
+  @override
+  Future<List<TripMemberSlot>> getTripMembers({
+    required String tripId,
+  }) async {
+    final record = _tripsById[tripId];
+    if (record == null) return const [];
+    return List<TripMemberSlot>.unmodifiable(record.members);
   }
 
   @override

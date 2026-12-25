@@ -11,6 +11,7 @@ import 'services/local_profile_store.dart';
 import 'services/local_trip_invite_store.dart';
 import 'onboarding_screen.dart';
 import 'join_trip_sheet.dart';
+import 'add_members_sheet.dart';
 
 const String _themePrefsKey = 'triptab_dark_mode';
 
@@ -416,6 +417,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
         final savedIndex = (decoded['activeIndex'] as int?) ?? 0;
 
         if (tripList.isNotEmpty) {
+          _restoreSavedInvites(tripList, savedInvites);
           if (!mounted) return;
           setState(() {
             _trips = tripList;
@@ -439,6 +441,25 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       _isLoading = false;
     });
     await _saveToStorage();
+  }
+
+  void _restoreSavedInvites(
+    List<Trip> trips,
+    Map<String, TripInviteSettings> savedInvites,
+  ) {
+    final service = widget.inviteService;
+    if (service is! LocalMockTripInviteService) return;
+    if (widget.profile.isOfflineMode || widget.profile.username == null) return;
+
+    for (final trip in trips) {
+      final settings = savedInvites[trip.id];
+      if (settings != null) {
+        service.restorePersistedTrip(
+          settings: settings,
+          owner: widget.profile,
+        );
+      }
+    }
   }
 
   Future<void> _saveToStorage() async {
@@ -1043,12 +1064,143 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     );
   }
 
+  void _openAddMembersSheet() {
+    if (_trips.isEmpty) return;
+    final currentTrip = _currentTrip;
+    showAddMembersSheet(
+      context,
+      tripName: currentTrip.name,
+      profile: widget.profile,
+      inviteService: widget.inviteService,
+      initialSettings: _tripInvites[currentTrip.id],
+      localMemberNames: currentTrip.members.map((m) => m.name).toList(),
+      onClaimUsername: _openClaimUsername,
+      onSettingsChanged: (updated) {
+        setState(() {
+          _tripInvites[currentTrip.id] = updated;
+        });
+        _tripInviteStore.saveForTrip(currentTrip.id, updated);
+      },
+      onAddLocalMember: (name) {
+        final alreadyExists = currentTrip.members.any(
+          (m) => m.name.toLowerCase() == name.toLowerCase(),
+        );
+        if (!alreadyExists) {
+          setState(() {
+            currentTrip.members.add(
+              Member(
+                id: 'm_${DateTime.now().microsecondsSinceEpoch}',
+                name: name,
+              ),
+            );
+          });
+          _saveToStorage();
+        }
+      },
+    );
+  }
+
+  void _openExistingTripByRemoteId(String remoteTripId) {
+    final idx = _trips.indexWhere(
+      (t) => _tripInvites[t.id]?.tripId == remoteTripId,
+    );
+    if (idx >= 0) {
+      setState(() {
+        _activeTripIndex = idx;
+        _selectedFilter = 'All';
+        _searchQuery = '';
+        _searchCtrl.clear();
+      });
+      _saveToStorage();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Opened ${_trips[idx].name}.'),
+        ),
+      );
+    }
+  }
+
   void _openJoinTripSheet() {
     showJoinTripSheet(
       context,
       profile: widget.profile,
       inviteService: widget.inviteService,
       onClaimUsername: _openClaimUsername,
+      onOpenExistingTrip: _openExistingTripByRemoteId,
+      onJoinedTrip: (preview, inviteCode, membership) async {
+        final existingIdx = _trips.indexWhere(
+          (t) =>
+              _tripInvites[t.id]?.tripId == preview.tripId ||
+              _tripInvites[t.id]?.inviteCode == inviteCode,
+        );
+        if (existingIdx >= 0) {
+          setState(() {
+            _activeTripIndex = existingIdx;
+            _selectedFilter = 'All';
+            _searchQuery = '';
+            _searchCtrl.clear();
+          });
+          _saveToStorage();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text('Opened ${_trips[existingIdx].name}.'),
+            ),
+          );
+          return;
+        }
+
+        final remoteMembers = await widget.inviteService.getTripMembers(
+          tripId: preview.tripId,
+        );
+        final localMembers = remoteMembers.isNotEmpty
+            ? remoteMembers
+                .map(
+                  (slot) => Member(
+                    id: slot.id,
+                    name: slot.displayName,
+                  ),
+                )
+                .toList()
+            : <Member>[
+                Member(id: membership.id, name: membership.displayName),
+              ];
+
+        final localTripId = 'trip_${DateTime.now().microsecondsSinceEpoch}';
+        final settings = TripInviteSettings(
+          tripId: preview.tripId,
+          tripName: preview.tripName,
+          inviteCode: inviteCode,
+          invitesEnabled: preview.invitesEnabled,
+        );
+        await _tripInviteStore.saveForTrip(localTripId, settings);
+        if (!mounted) return;
+        setState(() {
+          _trips.insert(
+            0,
+            Trip(
+              id: localTripId,
+              name: preview.tripName,
+              members: localMembers,
+              expenses: [],
+            ),
+          );
+          _tripInvites[localTripId] = settings;
+          _activeTripIndex = 0;
+          _selectedFilter = 'All';
+          _searchQuery = '';
+          _searchCtrl.clear();
+        });
+        _saveToStorage();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('Joined ${preview.tripName}!'),
+          ),
+        );
+      },
     );
   }
 
@@ -2089,53 +2241,84 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                if (_tripInvites[_currentTrip.id] != null) ...[
-                  const SizedBox(height: 6),
-                  InkWell(
-                    onTap: () {
-                      final code = _tripInvites[_currentTrip.id]!.inviteCode;
-                      Clipboard.setData(ClipboardData(text: code));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          behavior: SnackBarBehavior.floating,
-                          content: Text('Invite code $code copied.'),
-                        ),
-                      );
-                    },
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
-                      key: const ValueKey('trip_invite_code_chip'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.16),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (_tripInvites[_currentTrip.id] != null)
+                      InkWell(
+                        onTap: _openAddMembersSheet,
                         borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          key: const ValueKey('trip_invite_code_chip'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.vpn_key_outlined,
+                                size: 13,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Code: ${_tripInvites[_currentTrip.id]!.inviteCode}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.vpn_key_outlined,
-                            size: 13,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Code: ${_tripInvites[_currentTrip.id]!.inviteCode}',
-                            style: const TextStyle(
+                    InkWell(
+                      onTap: _openAddMembersSheet,
+                      borderRadius: BorderRadius.circular(20),
+                      child: Container(
+                        key: const ValueKey('hero_add_members_chip'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.person_add_alt_1_outlined,
+                              size: 13,
                               color: Colors.white,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.8,
                             ),
-                          ),
-                        ],
+                            SizedBox(width: 5),
+                            Text(
+                              'Add members',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
                 if (totalSpend > 0 && sortedCats.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   ClipRRect(
