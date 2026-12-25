@@ -8,7 +8,9 @@ import 'extra_features.dart';
 import 'core/online_models.dart';
 import 'core/trip_invite_service.dart';
 import 'services/local_profile_store.dart';
+import 'services/local_trip_invite_store.dart';
 import 'onboarding_screen.dart';
+import 'join_trip_sheet.dart';
 
 const String _themePrefsKey = 'triptab_dark_mode';
 
@@ -381,8 +383,10 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   final TextEditingController _memberUpiCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
   final TripTabExtraStore _extraStore = TripTabExtraStore();
+  final LocalTripInviteStore _tripInviteStore = LocalTripInviteStore();
 
   List<Trip> _trips = [];
+  Map<String, TripInviteSettings> _tripInvites = {};
   int _activeTripIndex = 0;
   String _selectedFilter = 'All';
   String _searchQuery = '';
@@ -400,6 +404,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   Future<void> _loadFromStorage() async {
     final prefs = await SharedPreferences.getInstance();
     await _extraStore.load();
+    final savedInvites = await _tripInviteStore.loadAll();
     final rawJson = prefs.getString(_storageKey);
 
     if (rawJson != null && rawJson.isNotEmpty) {
@@ -414,6 +419,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
           if (!mounted) return;
           setState(() {
             _trips = tripList;
+            _tripInvites = savedInvites;
             _activeTripIndex = savedIndex.clamp(0, tripList.length - 1);
             _isLoading = false;
           });
@@ -428,6 +434,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     if (!mounted) return;
     setState(() {
       _trips = [];
+      _tripInvites = savedInvites;
       _activeTripIndex = 0;
       _isLoading = false;
     });
@@ -912,20 +919,36 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Your Trips & Groups',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
+                      const Expanded(
+                        child: Text(
+                          'Your Trips & Groups',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
+                      OutlinedButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openJoinTripSheet();
+                        },
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Join'),
+                      ),
+                      const SizedBox(width: 8),
                       FilledButton.icon(
                         onPressed: () {
                           Navigator.pop(ctx);
                           _showCreateTripDialog();
                         },
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('New Trip'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Create'),
                       ),
                     ],
                   ),
@@ -982,13 +1005,16 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                                   color: Colors.red,
                                 ),
                                 onPressed: () {
+                                  final removedId = _trips[idx].id;
                                   setState(() {
                                     _trips.removeAt(idx);
+                                    _tripInvites.remove(removedId);
                                     if (_activeTripIndex >= _trips.length) {
                                       _activeTripIndex = _trips.length - 1;
                                     }
                                     _selectedFilter = 'All';
                                   });
+                                  _tripInviteStore.removeForTrip(removedId);
                                   _saveToStorage();
                                   setModalState(() {});
                                 },
@@ -1017,6 +1043,15 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     );
   }
 
+  void _openJoinTripSheet() {
+    showJoinTripSheet(
+      context,
+      profile: widget.profile,
+      inviteService: widget.inviteService,
+      onClaimUsername: _openClaimUsername,
+    );
+  }
+
   void _showCreateTripDialog() {
     final nameCtrl = TextEditingController();
     final membersCtrl = TextEditingController();
@@ -1029,6 +1064,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
+              key: const ValueKey('create_trip_name_field'),
               controller: nameCtrl,
               autofocus: true,
               decoration: const InputDecoration(
@@ -1054,7 +1090,8 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () {
+            key: const ValueKey('create_trip_submit_button'),
+            onPressed: () async {
               final tripTitle = nameCtrl.text.trim();
               if (tripTitle.isEmpty) return;
 
@@ -1075,11 +1112,12 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                   )
                   .toList();
 
+              final localTripId = 'trip_${DateTime.now().millisecondsSinceEpoch}';
               setState(() {
                 _trips.insert(
                   0,
                   Trip(
-                    id: 'trip_${DateTime.now().millisecondsSinceEpoch}',
+                    id: localTripId,
                     name: tripTitle,
                     members: memberObjs,
                     expenses: [],
@@ -1092,6 +1130,52 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
               });
               _saveToStorage();
               Navigator.pop(ctx);
+
+              if (widget.profile.isOfflineMode ||
+                  widget.profile.username == null) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    behavior: SnackBarBehavior.floating,
+                    content: Text(
+                      'Trip created offline. Turn on internet and add a username to get an invite code.',
+                    ),
+                  ),
+                );
+                return;
+              }
+
+              try {
+                final created =
+                    await widget.inviteService.createOnlineTripWithCode(
+                  tripName: tripTitle,
+                  creator: widget.profile,
+                );
+                await _tripInviteStore.saveForTrip(
+                  localTripId,
+                  created.settings,
+                );
+                if (!mounted) return;
+                setState(() {
+                  _tripInvites[localTripId] = created.settings;
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    behavior: SnackBarBehavior.floating,
+                    content: Text(
+                      'Trip created! Invite code: ${created.settings.inviteCode}',
+                    ),
+                  ),
+                );
+              } on InviteServiceException catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    behavior: SnackBarBehavior.floating,
+                    content: Text(e.message),
+                  ),
+                );
+              }
             },
             child: const Text('Create'),
           ),
@@ -1783,6 +1867,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                       ),
                       const SizedBox(height: 24),
                       FilledButton.icon(
+                        key: const ValueKey('welcome_create_trip_button'),
                         style: FilledButton.styleFrom(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 24,
@@ -1792,8 +1877,24 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                         onPressed: _showCreateTripDialog,
                         icon: const Icon(Icons.add),
                         label: const Text(
-                          'Create Your First Trip',
+                          'Create Trip',
                           style: TextStyle(fontSize: 16),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: const ValueKey('welcome_join_trip_button'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 24,
+                            vertical: 12,
+                          ),
+                        ),
+                        onPressed: _openJoinTripSheet,
+                        icon: const Icon(Icons.group_add_outlined),
+                        label: const Text(
+                          'Join Trip',
+                          style: TextStyle(fontSize: 15),
                         ),
                       ),
                     ],
@@ -1988,6 +2089,53 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+                if (_tripInvites[_currentTrip.id] != null) ...[
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () {
+                      final code = _tripInvites[_currentTrip.id]!.inviteCode;
+                      Clipboard.setData(ClipboardData(text: code));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          behavior: SnackBarBehavior.floating,
+                          content: Text('Invite code $code copied.'),
+                        ),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      key: const ValueKey('trip_invite_code_chip'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.vpn_key_outlined,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Code: ${_tripInvites[_currentTrip.id]!.inviteCode}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (totalSpend > 0 && sortedCats.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   ClipRRect(

@@ -38,7 +38,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Choose a username'), findsNothing);
-    expect(find.text('Create Your First Trip'), findsOneWidget);
+    expect(find.text('Create Trip'), findsOneWidget);
+    expect(find.text('Join Trip'), findsOneWidget);
     expect(find.text('@rahul_saved'), findsOneWidget);
     expect(find.text('Back up your trips with Google'), findsOneWidget);
   });

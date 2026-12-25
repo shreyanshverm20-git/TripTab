@@ -19,7 +19,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('onboarding_offline_button')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Create Your First Trip'), findsOneWidget);
+    expect(find.text('Create Trip'), findsOneWidget);
+    expect(find.text('Join Trip'), findsOneWidget);
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Back up your trips with Google'), findsNothing);
 
@@ -78,7 +79,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('onboarding_continue_button')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Create Your First Trip'), findsOneWidget);
+    expect(find.text('Create Trip'), findsOneWidget);
     expect(find.text('@priya_07'), findsOneWidget);
     expect(find.text('Back up your trips with Google'), findsOneWidget);
 
