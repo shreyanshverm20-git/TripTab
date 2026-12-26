@@ -12,14 +12,25 @@ enum InviteServiceErrorCode {
   offline,
   invalidUsername,
   usernameTaken,
+  invalidDisplayName,
+  profileAlreadyExists,
+  profileRequired,
+  invalidTripName,
+  tripIdConflict,
+  codeGenerationFailed,
   invalidCode,
   codeNotFound,
   invitesPaused,
   codeExpired,
+  userNotFound,
+  alreadyInvited,
+  inviteNotFound,
+  slotNotFound,
   slotAlreadyClaimed,
   alreadyJoined,
   notOwner,
   unauthorized,
+  unknown,
 }
 
 /// Typed exception thrown by [TripInviteService] implementations.
@@ -76,6 +87,13 @@ abstract class TripInviteService {
     required String username,
   });
 
+  Future<List<PendingTripInvite>> getMyPendingInvites();
+
+  Future<TripMemberSlot> respondToTripInvite({
+    required String tripId,
+    required bool accept,
+  });
+
   Future<TripPreview> previewTripByCode({
     required String code,
     required String viewerUserId,
@@ -119,7 +137,15 @@ class LocalMockTripInviteService implements TripInviteService {
   final Map<String, String> _userIdByUsername = {};
   final Map<String, _MockTripRecord> _tripsById = {};
   final Map<String, String> _tripIdByCode = {};
+  final Map<String, DateTime> _invitedAtByTripAndUser = {};
   int _idCounter = 0;
+  String? _currentUserId;
+
+  String _inviteKey(String tripId, String userId) => '$tripId::$userId';
+
+  void setCurrentUserId(String? userId) {
+    _currentUserId = userId;
+  }
 
   LocalMockTripInviteService({
     this.isOffline = false,
@@ -252,6 +278,7 @@ class LocalMockTripInviteService implements TripInviteService {
 
     _profilesById[profile.id] = profile;
     _userIdByUsername[normalized] = profile.id;
+    _currentUserId = profile.id;
     return profile;
   }
 
@@ -290,6 +317,7 @@ class LocalMockTripInviteService implements TripInviteService {
     final code = _generateUniqueCode();
 
     _profilesById.putIfAbsent(creator.id, () => creator);
+    _currentUserId = creator.id;
     if (creator.username != null) {
       _userIdByUsername.putIfAbsent(
         normalizeUsername(creator.username!),
@@ -386,7 +414,17 @@ class LocalMockTripInviteService implements TripInviteService {
   }) async {
     _requireOnline();
     final record = _requireTripById(tripId);
-    _requireOwner(record, actorUserId);
+
+    // Aligned with SQL: any accepted trip member can invite.
+    final actorIsMember = record.members.any(
+      (m) => m.userId == actorUserId && m.status == MemberStatus.accepted,
+    );
+    if (!actorIsMember) {
+      throw const InviteServiceException(
+        InviteServiceErrorCode.unauthorized,
+        'You need to be a member of this trip to invite people.',
+      );
+    }
 
     final validationError = validateUsername(username);
     if (validationError != null) {
@@ -400,20 +438,38 @@ class LocalMockTripInviteService implements TripInviteService {
     final targetUserId = _userIdByUsername[normalized];
     if (targetUserId == null) {
       throw const InviteServiceException(
-        InviteServiceErrorCode.codeNotFound,
+        InviteServiceErrorCode.userNotFound,
         'No user found with that username.',
       );
     }
 
-    final alreadyInTrip = record.members.any((m) => m.userId == targetUserId);
-    if (alreadyInTrip) {
-      throw const InviteServiceException(
-        InviteServiceErrorCode.alreadyJoined,
-        'This user is already in the trip.',
+    final existingIdx =
+        record.members.indexWhere((m) => m.userId == targetUserId);
+    final targetProfile = _profilesById[targetUserId]!;
+    if (existingIdx >= 0) {
+      final existing = record.members[existingIdx];
+      if (existing.status == MemberStatus.accepted) {
+        throw const InviteServiceException(
+          InviteServiceErrorCode.alreadyJoined,
+          'This user is already in the trip.',
+        );
+      }
+      if (existing.status == MemberStatus.pending) {
+        throw const InviteServiceException(
+          InviteServiceErrorCode.alreadyInvited,
+          'An invite is already pending for this user.',
+        );
+      }
+      // Re-invite a previously declined row cleanly.
+      final reinvited = existing.copyWith(
+        displayName: targetProfile.displayName,
+        status: MemberStatus.pending,
       );
+      record.members[existingIdx] = reinvited;
+      _invitedAtByTripAndUser[_inviteKey(tripId, targetUserId)] = _now();
+      return reinvited;
     }
 
-    final targetProfile = _profilesById[targetUserId]!;
     final slot = TripMemberSlot(
       id: _nextId('slot'),
       tripId: tripId,
@@ -424,7 +480,82 @@ class LocalMockTripInviteService implements TripInviteService {
       role: MemberRole.member,
     );
     record.members.add(slot);
+    _invitedAtByTripAndUser[_inviteKey(tripId, targetUserId)] = _now();
     return slot;
+  }
+
+  @override
+  Future<List<PendingTripInvite>> getMyPendingInvites() async {
+    _requireOnline();
+    final uid = _currentUserId;
+    if (uid == null) return const [];
+
+    final invites = <PendingTripInvite>[];
+    for (final record in _tripsById.values) {
+      final pendingSlot = record.members
+          .where((m) => m.userId == uid && m.status == MemberStatus.pending);
+      if (pendingSlot.isEmpty) continue;
+      final slot = pendingSlot.first;
+      final creator = _profilesById[record.creatorId];
+      final count = record.members
+          .where(
+            (m) =>
+                m.status == MemberStatus.accepted ||
+                m.status == MemberStatus.local,
+          )
+          .length;
+      invites.add(
+        PendingTripInvite(
+          memberSlotId: slot.id,
+          tripId: record.settings.tripId,
+          tripName: record.settings.tripName,
+          creatorDisplayName: creator?.displayName ?? 'Trip Owner',
+          creatorUsername: creator?.username ?? 'owner',
+          memberCount: count,
+          invitedAt:
+              _invitedAtByTripAndUser[_inviteKey(record.settings.tripId, uid)] ??
+                  _now(),
+        ),
+      );
+    }
+    invites.sort((a, b) => b.invitedAt.compareTo(a.invitedAt));
+    return invites;
+  }
+
+  @override
+  Future<TripMemberSlot> respondToTripInvite({
+    required String tripId,
+    required bool accept,
+  }) async {
+    _requireOnline();
+    final uid = _currentUserId;
+    if (uid == null) {
+      throw const InviteServiceException(
+        InviteServiceErrorCode.unauthorized,
+        'Please sign in with a username first.',
+      );
+    }
+    final record = _tripsById[tripId];
+    if (record == null) {
+      throw const InviteServiceException(
+        InviteServiceErrorCode.inviteNotFound,
+        'That invite is no longer available.',
+      );
+    }
+    final idx = record.members.indexWhere(
+      (m) => m.userId == uid && m.status == MemberStatus.pending,
+    );
+    if (idx < 0) {
+      throw const InviteServiceException(
+        InviteServiceErrorCode.inviteNotFound,
+        'That invite is no longer available.',
+      );
+    }
+    final updated = record.members[idx].copyWith(
+      status: accept ? MemberStatus.accepted : MemberStatus.declined,
+    );
+    record.members[idx] = updated;
+    return updated;
   }
 
   @override
@@ -435,25 +566,48 @@ class LocalMockTripInviteService implements TripInviteService {
     _requireOnline();
     final record = _requireTripByCode(code);
 
-    if (_isExpired(record.settings)) {
-      throw const InviteServiceException(
-        InviteServiceErrorCode.codeExpired,
-        'This invite code has expired.',
-      );
+    final alreadyJoined = record.members.any(
+      (m) => m.userId == viewerUserId && m.status == MemberStatus.accepted,
+    );
+    final hasPendingInvite = record.members.any(
+      (m) => m.userId == viewerUserId && m.status == MemberStatus.pending,
+    );
+
+    // Aligned with SQL: skip paused/expired checks if caller is already joined.
+    if (!alreadyJoined) {
+      if (!record.settings.invitesEnabled) {
+        throw const InviteServiceException(
+          InviteServiceErrorCode.invitesPaused,
+          'Invites are currently paused for this trip.',
+        );
+      }
+      if (_isExpired(record.settings)) {
+        throw const InviteServiceException(
+          InviteServiceErrorCode.codeExpired,
+          'This invite code has expired.',
+        );
+      }
     }
 
     final creator = _profilesById[record.creatorId];
     final guestSlots = record.members.where((m) => m.isGuestSlot).toList();
-    final alreadyJoined = record.members.any((m) => m.userId == viewerUserId);
+    final memberCount = record.members
+        .where(
+          (m) =>
+              m.status == MemberStatus.accepted ||
+              m.status == MemberStatus.local,
+        )
+        .length;
 
     return TripPreview(
       tripId: record.settings.tripId,
       tripName: record.settings.tripName,
       creatorDisplayName: creator?.displayName ?? 'Trip Owner',
       creatorUsername: creator?.username ?? 'owner',
-      memberCount: record.members.length,
+      memberCount: memberCount,
       guestSlots: guestSlots,
       alreadyJoined: alreadyJoined,
+      hasPendingInvite: hasPendingInvite,
       invitesEnabled: record.settings.invitesEnabled,
     );
   }
@@ -523,8 +677,10 @@ class LocalMockTripInviteService implements TripInviteService {
     _requireOnline();
     final record = _requireTripByCode(code);
 
-    // Idempotent duplicate join: return existing membership if already joined.
-    final existingIdx = record.members.indexWhere((m) => m.userId == user.id);
+    // Idempotent duplicate join: return existing accepted membership if already joined.
+    final existingIdx = record.members.indexWhere(
+      (m) => m.userId == user.id && m.status == MemberStatus.accepted,
+    );
     if (existingIdx >= 0) {
       return record.members[existingIdx];
     }
@@ -544,6 +700,7 @@ class LocalMockTripInviteService implements TripInviteService {
     }
 
     _profilesById.putIfAbsent(user.id, () => user);
+    _currentUserId = user.id;
     if (user.username != null) {
       _userIdByUsername.putIfAbsent(
         normalizeUsername(user.username!),
@@ -551,24 +708,32 @@ class LocalMockTripInviteService implements TripInviteService {
       );
     }
 
+    // Remove any prior pending/declined row before claiming or inserting.
+    record.members.removeWhere(
+      (m) =>
+          m.userId == user.id &&
+          (m.status == MemberStatus.pending ||
+              m.status == MemberStatus.declined),
+    );
+
     if (claimMemberSlotId != null) {
       final slotIdx =
           record.members.indexWhere((m) => m.id == claimMemberSlotId);
       if (slotIdx < 0) {
         throw const InviteServiceException(
-          InviteServiceErrorCode.codeNotFound,
-          'Selected guest slot was not found.',
+          InviteServiceErrorCode.slotNotFound,
+          'Selected guest spot was not found.',
         );
       }
       final targetSlot = record.members[slotIdx];
       if (!targetSlot.isGuestSlot) {
         throw const InviteServiceException(
           InviteServiceErrorCode.slotAlreadyClaimed,
-          'This guest slot has already been claimed.',
+          'This guest spot has already been claimed.',
         );
       }
+      // Aligned with SQL: preserve existing guest displayName when claiming.
       final claimed = targetSlot.copyWith(
-        displayName: user.displayName,
         userId: user.id,
         username: user.username,
         status: MemberStatus.accepted,

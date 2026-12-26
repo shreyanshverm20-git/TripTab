@@ -184,11 +184,11 @@ void main() {
         actorUserId: owner.id,
         enabled: false,
       );
-      final pausedPreview = await service.previewTripByCode(
-        code: code,
-        viewerUserId: bob.id,
+      // Aligned with SQL RPC preview_trip_by_code: raises invitesPaused for non-members
+      expect(
+        () => service.previewTripByCode(code: code, viewerUserId: bob.id),
+        _throwsServiceCode(InviteServiceErrorCode.invitesPaused),
       );
-      expect(pausedPreview.invitesEnabled, isFalse);
       expect(
         () => service.joinTripByCode(code: code, user: bob),
         _throwsServiceCode(InviteServiceErrorCode.invitesPaused),

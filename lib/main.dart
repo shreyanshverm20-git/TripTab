@@ -3,12 +3,15 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'usp_features.dart';
 import 'extra_features.dart';
 import 'core/online_models.dart';
 import 'core/trip_invite_service.dart';
 import 'services/local_profile_store.dart';
 import 'services/local_trip_invite_store.dart';
+import 'services/supabase_config.dart';
+import 'services/supabase_trip_invite_service.dart';
 import 'onboarding_screen.dart';
 import 'join_trip_sheet.dart';
 import 'add_members_sheet.dart';
@@ -20,8 +23,26 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final savedDarkMode = prefs.getBool(_themePrefsKey) ?? false;
   final profileStore = LocalProfileStore();
-  final savedProfile = await profileStore.load();
+  UserProfile? savedProfile = await profileStore.load();
   final bannerDismissed = await profileStore.isBackupBannerDismissed();
+
+  TripInviteService inviteService;
+  if (SupabaseConfig.isConfigured) {
+    await Supabase.initialize(
+      url: SupabaseConfig.url,
+      publishableKey: SupabaseConfig.anonKey,
+    );
+    final supabaseService = SupabaseTripInviteService(Supabase.instance.client);
+    final liveProfile = await supabaseService.loadCurrentUserProfile();
+    if (liveProfile != null) {
+      savedProfile = liveProfile;
+      await profileStore.save(liveProfile);
+    }
+    inviteService = supabaseService;
+  } else {
+    inviteService = createSharedMockInviteService();
+  }
+
   runApp(
     TripSplitterApp(
       initialDarkMode: savedDarkMode,
@@ -29,7 +50,7 @@ Future<void> main() async {
       profileLoaded: true,
       initialBackupBannerDismissed: bannerDismissed,
       profileStore: profileStore,
-      inviteService: createSharedMockInviteService(),
+      inviteService: inviteService,
     ),
   );
 }
@@ -392,14 +413,35 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
   String _selectedFilter = 'All';
   String _searchQuery = '';
   bool _isLoading = true;
+  int _pendingInviteCount = 0;
 
   Trip get _currentTrip => _trips[_activeTripIndex];
+
+  bool get _isOnlineUser =>
+      !widget.profile.isOfflineMode && widget.profile.username != null;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 6, vsync: this);
     _loadFromStorage();
+    _refreshPendingInviteCount();
+  }
+
+  Future<void> _refreshPendingInviteCount() async {
+    if (!_isOnlineUser) {
+      if (mounted && _pendingInviteCount != 0) {
+        setState(() => _pendingInviteCount = 0);
+      }
+      return;
+    }
+    try {
+      final invites = await widget.inviteService.getMyPendingInvites();
+      if (!mounted) return;
+      setState(() => _pendingInviteCount = invites.length);
+    } catch (_) {
+      // Keep badge silent when offline or unavailable.
+    }
   }
 
   Future<void> _loadFromStorage() async {
@@ -1860,6 +1902,418 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     );
   }
 
+  Widget _buildInvitesButton() {
+    if (!_isOnlineUser) return const SizedBox.shrink();
+    return IconButton(
+      key: const ValueKey('invites_inbox_button'),
+      tooltip: 'Pending Invites',
+      onPressed: _openInvitesInboxSheet,
+      icon: Badge(
+        isLabelVisible: _pendingInviteCount > 0,
+        label: Text('$_pendingInviteCount'),
+        child: const Icon(Icons.mail_outline_rounded),
+      ),
+    );
+  }
+
+  Future<void> _acceptPendingInvite(PendingTripInvite invite) async {
+    final membership = await widget.inviteService.respondToTripInvite(
+      tripId: invite.tripId,
+      accept: true,
+    );
+
+    final existingIdx = _trips.indexWhere(
+      (t) => _tripInvites[t.id]?.tripId == invite.tripId,
+    );
+    if (existingIdx >= 0) {
+      if (!mounted) return;
+      setState(() {
+        _activeTripIndex = existingIdx;
+        _selectedFilter = 'All';
+        _searchQuery = '';
+        _searchCtrl.clear();
+      });
+      _saveToStorage();
+      return;
+    }
+
+    TripInviteSettings? settings;
+    try {
+      settings = await widget.inviteService.getTripInviteSettings(
+        tripId: invite.tripId,
+      );
+    } catch (_) {
+      settings = null;
+    }
+
+    List<TripMemberSlot> remoteMembers = const [];
+    try {
+      remoteMembers = await widget.inviteService.getTripMembers(
+        tripId: invite.tripId,
+      );
+    } catch (_) {
+      remoteMembers = const [];
+    }
+
+    final localMembers = remoteMembers.isNotEmpty
+        ? remoteMembers
+            .map((s) => Member(id: s.id, name: s.displayName))
+            .toList()
+        : <Member>[Member(id: membership.id, name: membership.displayName)];
+
+    final localTripId = 'trip_${DateTime.now().microsecondsSinceEpoch}';
+    if (settings != null) {
+      await _tripInviteStore.saveForTrip(localTripId, settings);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _trips.insert(
+        0,
+        Trip(
+          id: localTripId,
+          name: invite.tripName,
+          members: localMembers,
+          expenses: [],
+        ),
+      );
+      if (settings != null) {
+        _tripInvites[localTripId] = settings;
+      }
+      _activeTripIndex = 0;
+      _selectedFilter = 'All';
+      _searchQuery = '';
+      _searchCtrl.clear();
+    });
+    _saveToStorage();
+  }
+
+  Future<void> _openInvitesInboxSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        bool loading = true;
+        String? errorMsg;
+        List<PendingTripInvite> invites = [];
+        String? busyTripId;
+
+        Future<void> loadInvites(StateSetter setModalState) async {
+          setModalState(() {
+            loading = true;
+            errorMsg = null;
+          });
+          try {
+            final result = await widget.inviteService.getMyPendingInvites();
+            if (!mounted) return;
+            setState(() => _pendingInviteCount = result.length);
+            setModalState(() {
+              invites = result;
+              loading = false;
+            });
+          } on InviteServiceException catch (e) {
+            setModalState(() {
+              errorMsg = e.message;
+              loading = false;
+            });
+          } catch (_) {
+            setModalState(() {
+              errorMsg = 'Could not load invites right now. Please try again.';
+              loading = false;
+            });
+          }
+        }
+
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            if (loading && invites.isEmpty && errorMsg == null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (loading && invites.isEmpty && errorMsg == null) {
+                  loadInvites(setModalState);
+                }
+              });
+            }
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade400,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Pending Invites',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (errorMsg != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 20),
+                      child: Column(
+                        children: [
+                          Text(
+                            errorMsg!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.red.shade700),
+                          ),
+                          const SizedBox(height: 12),
+                          OutlinedButton(
+                            onPressed: () => loadInvites(setModalState),
+                            child: const Text('Try again'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (invites.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.mark_email_read_outlined,
+                            size: 40,
+                            color: Colors.grey,
+                          ),
+                          SizedBox(height: 10),
+                          Text(
+                            'No pending invites right now',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: Colors.grey,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 360),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: invites.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, i) {
+                          final invite = invites[i];
+                          final isBusy = busyTripId == invite.tripId;
+                          return Card(
+                            margin: EdgeInsets.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    invite.tripName,
+                                    style: const TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Invited by ${invite.creatorDisplayName} '
+                                    '(@${invite.creatorUsername}) • '
+                                    '${invite.memberCount} member${invite.memberCount == 1 ? '' : 's'}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: FilledButton(
+                                          key: ValueKey('accept_invite_${invite.tripId}'),
+                                          onPressed: isBusy
+                                              ? null
+                                              : () async {
+                                                  final messenger =
+                                                      ScaffoldMessenger.of(context);
+                                                  setModalState(
+                                                    () => busyTripId = invite.tripId,
+                                                  );
+                                                  try {
+                                                    await _acceptPendingInvite(invite);
+                                                    final remaining = invites
+                                                        .where(
+                                                          (x) =>
+                                                              x.tripId != invite.tripId,
+                                                        )
+                                                        .toList();
+                                                    if (mounted) {
+                                                      setState(
+                                                        () => _pendingInviteCount =
+                                                            remaining.length,
+                                                      );
+                                                    }
+                                                    setModalState(() {
+                                                      invites = remaining;
+                                                      busyTripId = null;
+                                                    });
+                                                    messenger.showSnackBar(
+                                                      SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(
+                                                          'Joined ${invite.tripName}!',
+                                                        ),
+                                                      ),
+                                                    );
+                                                  } on InviteServiceException catch (e) {
+                                                    setModalState(
+                                                      () => busyTripId = null,
+                                                    );
+                                                    messenger.showSnackBar(
+                                                      SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(e.message),
+                                                      ),
+                                                    );
+                                                  } catch (_) {
+                                                    setModalState(
+                                                      () => busyTripId = null,
+                                                    );
+                                                    messenger.showSnackBar(
+                                                      const SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(
+                                                          'Could not accept that invite. Please try again.',
+                                                        ),
+                                                      ),
+                                                    );
+                                                  }
+                                                },
+                                          child: const Text('Accept'),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: OutlinedButton(
+                                          key: ValueKey('decline_invite_${invite.tripId}'),
+                                          onPressed: isBusy
+                                              ? null
+                                              : () async {
+                                                  final messenger =
+                                                      ScaffoldMessenger.of(context);
+                                                  setModalState(
+                                                    () => busyTripId = invite.tripId,
+                                                  );
+                                                  try {
+                                                    await widget.inviteService
+                                                        .respondToTripInvite(
+                                                      tripId: invite.tripId,
+                                                      accept: false,
+                                                    );
+                                                    final remaining = invites
+                                                        .where(
+                                                          (x) =>
+                                                              x.tripId != invite.tripId,
+                                                        )
+                                                        .toList();
+                                                    if (mounted) {
+                                                      setState(
+                                                        () => _pendingInviteCount =
+                                                            remaining.length,
+                                                      );
+                                                    }
+                                                    setModalState(() {
+                                                      invites = remaining;
+                                                      busyTripId = null;
+                                                    });
+                                                    messenger.showSnackBar(
+                                                      SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(
+                                                          'Declined invite to ${invite.tripName}.',
+                                                        ),
+                                                      ),
+                                                    );
+                                                  } on InviteServiceException catch (e) {
+                                                    setModalState(
+                                                      () => busyTripId = null,
+                                                    );
+                                                    messenger.showSnackBar(
+                                                      SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(e.message),
+                                                      ),
+                                                    );
+                                                  } catch (_) {
+                                                    setModalState(
+                                                      () => busyTripId = null,
+                                                    );
+                                                    messenger.showSnackBar(
+                                                      const SnackBar(
+                                                        behavior:
+                                                            SnackBarBehavior.floating,
+                                                        content: Text(
+                                                          'Could not decline that invite. Please try again.',
+                                                        ),
+                                                      ),
+                                                    );
+                                                  }
+                                                },
+                                          child: const Text('Decline'),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildBackupBanner() {
     return Container(
       key: const ValueKey('google_backup_banner'),
@@ -1922,6 +2376,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           actions: [
+            _buildInvitesButton(),
             _buildProfileChip(),
             IconButton(
               tooltip: 'Toggle Theme',
@@ -2129,6 +2584,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
             ),
             onPressed: widget.onToggleTheme,
           ),
+          _buildInvitesButton(),
           IconButton(
             tooltip: 'Switch / Create Trip',
             icon: const Icon(Icons.luggage_outlined),

@@ -143,6 +143,7 @@ class TripPreview {
   final int memberCount;
   final List<TripMemberSlot> guestSlots;
   final bool alreadyJoined;
+  final bool hasPendingInvite;
   final bool invitesEnabled;
 
   const TripPreview({
@@ -153,6 +154,43 @@ class TripPreview {
     required this.memberCount,
     required this.guestSlots,
     required this.alreadyJoined,
+    this.hasPendingInvite = false,
     required this.invitesEnabled,
   });
+}
+
+/// A pending `@username` trip invite returned by `get_my_pending_invites`.
+class PendingTripInvite {
+  final String memberSlotId;
+  final String tripId;
+  final String tripName;
+  final String creatorDisplayName;
+  final String creatorUsername;
+  final int memberCount;
+  final DateTime invitedAt;
+
+  const PendingTripInvite({
+    required this.memberSlotId,
+    required this.tripId,
+    required this.tripName,
+    required this.creatorDisplayName,
+    required this.creatorUsername,
+    required this.memberCount,
+    required this.invitedAt,
+  });
+
+  factory PendingTripInvite.fromJson(Map<String, dynamic> json) {
+    final rawInvitedAt = json['invited_at']?.toString();
+    return PendingTripInvite(
+      memberSlotId: (json['member_slot_id'] ?? '').toString(),
+      tripId: (json['trip_id'] ?? '').toString(),
+      tripName: (json['trip_name'] ?? 'Trip').toString(),
+      creatorDisplayName: (json['creator_display_name'] ?? 'Trip Owner').toString(),
+      creatorUsername: (json['creator_username'] ?? '').toString(),
+      memberCount: (json['member_count'] as num?)?.toInt() ?? 0,
+      invitedAt: rawInvitedAt != null
+          ? (DateTime.tryParse(rawInvitedAt) ?? DateTime.now())
+          : DateTime.now(),
+    );
+  }
 }
