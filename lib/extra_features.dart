@@ -15,6 +15,18 @@ class ExtraMemberInfo {
     required this.id,
     required this.name,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+      };
+
+  factory ExtraMemberInfo.fromJson(Map<String, dynamic> json) {
+    return ExtraMemberInfo(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? 'Member',
+    );
+  }
 }
 
 class ExtraExpenseInfo {
@@ -161,7 +173,9 @@ enum BillFrequency { monthly, weekly, customDays }
 
 class AutoBillRule {
   final String id;
-  final String tripId;
+  // Kept optional purely for backward-compatible deserialization of legacy data.
+  // Auto-Bills are completely independent of trips and never filter by tripId.
+  final String? tripId;
   final String title;
   final double amount;
   final String category;
@@ -177,7 +191,7 @@ class AutoBillRule {
 
   const AutoBillRule({
     required this.id,
-    required this.tripId,
+    this.tripId,
     required this.title,
     required this.amount,
     required this.category,
@@ -193,6 +207,7 @@ class AutoBillRule {
   });
 
   AutoBillRule copyWith({
+    String? tripId,
     String? title,
     double? amount,
     String? category,
@@ -208,7 +223,7 @@ class AutoBillRule {
   }) {
     return AutoBillRule(
       id: id,
-      tripId: tripId,
+      tripId: tripId ?? this.tripId,
       title: title ?? this.title,
       amount: amount ?? this.amount,
       category: category ?? this.category,
@@ -305,7 +320,7 @@ class AutoBillRule {
 
   Map<String, dynamic> toJson() => {
         'id': id,
-        'tripId': tripId,
+        if (tripId != null) 'tripId': tripId,
         'title': title,
         'amount': amount,
         'category': category,
@@ -327,9 +342,12 @@ class AutoBillRule {
       orElse: () => BillFrequency.monthly,
     );
     final rawSplitIds = (json['splitMemberIds'] as List<dynamic>?) ?? [];
+    final legacyTripId = json['tripId']?.toString();
     return AutoBillRule(
       id: json['id'] as String,
-      tripId: json['tripId'] as String,
+      tripId: (legacyTripId != null && legacyTripId.isNotEmpty)
+          ? legacyTripId
+          : null,
       title: (json['title'] as String?) ?? 'Recurring Bill',
       amount: (json['amount'] as num).toDouble(),
       category: (json['category'] as String?) ?? 'Other',
@@ -351,23 +369,68 @@ class AutoBillRule {
 }
 
 class GeneratedAutoBill {
+  final String id;
   final String ruleId;
   final String title;
   final double amount;
   final String category;
   final String paidById;
+  final String paidByName;
   final Map<String, double> splits;
+  final Map<String, String> splitNames;
   final DateTime dueDate;
 
   const GeneratedAutoBill({
+    this.id = '',
     required this.ruleId,
     required this.title,
     required this.amount,
     required this.category,
     required this.paidById,
+    this.paidByName = '',
     required this.splits,
+    this.splitNames = const {},
     required this.dueDate,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'ruleId': ruleId,
+        'title': title,
+        'amount': amount,
+        'category': category,
+        'paidById': paidById,
+        'paidByName': paidByName,
+        'splits': splits,
+        'splitNames': splitNames,
+        'dueDate': dueDate.toIso8601String(),
+      };
+
+  factory GeneratedAutoBill.fromJson(Map<String, dynamic> json) {
+    final rawSplits = (json['splits'] as Map<String, dynamic>?) ?? {};
+    final parsedSplits = <String, double>{};
+    rawSplits.forEach((k, v) {
+      if (v is num) parsedSplits[k] = v.toDouble();
+    });
+    final rawSplitNames = (json['splitNames'] as Map<String, dynamic>?) ?? {};
+    final parsedSplitNames = <String, String>{};
+    rawSplitNames.forEach((k, v) {
+      parsedSplitNames[k] = v.toString();
+    });
+    return GeneratedAutoBill(
+      id: (json['id'] as String?) ?? '',
+      ruleId: (json['ruleId'] as String?) ?? '',
+      title: (json['title'] as String?) ?? 'Auto-Bill',
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      category: (json['category'] as String?) ?? 'Other',
+      paidById: (json['paidById'] as String?) ?? '',
+      paidByName: (json['paidByName'] as String?) ?? '',
+      splits: parsedSplits,
+      splitNames: parsedSplitNames,
+      dueDate: DateTime.tryParse((json['dueDate'] as String?) ?? '') ??
+          _dateOnly(DateTime.now()),
+    );
+  }
 }
 
 // ============================================================================
@@ -379,6 +442,8 @@ class TripTabExtraStore {
 
   final Map<String, ExpenseLocationTag> _locationTags = {};
   final List<AutoBillRule> _autoBills = [];
+  final List<ExtraMemberInfo> _autoBillMembers = [];
+  final List<GeneratedAutoBill> _autoBillHistory = [];
   bool _loaded = false;
 
   bool get isLoaded => _loaded;
@@ -388,6 +453,8 @@ class TripTabExtraStore {
     final raw = prefs.getString(_storageKey);
     _locationTags.clear();
     _autoBills.clear();
+    _autoBillMembers.clear();
+    _autoBillHistory.clear();
 
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -401,7 +468,28 @@ class TripTabExtraStore {
         final rulesJson = (decoded['autoBills'] as List<dynamic>?) ?? [];
         for (final item in rulesJson) {
           if (item is Map<String, dynamic>) {
-            _autoBills.add(AutoBillRule.fromJson(item));
+            try {
+              _autoBills.add(AutoBillRule.fromJson(item));
+            } catch (_) {
+              // Skip any malformed legacy rule without wiping the rest
+            }
+          }
+        }
+        final membersJson =
+            (decoded['autoBillMembers'] as List<dynamic>?) ?? [];
+        for (final item in membersJson) {
+          if (item is Map<String, dynamic>) {
+            final member = ExtraMemberInfo.fromJson(item);
+            if (member.id.isNotEmpty && member.name.trim().isNotEmpty) {
+              _autoBillMembers.add(member);
+            }
+          }
+        }
+        final historyJson =
+            (decoded['autoBillHistory'] as List<dynamic>?) ?? [];
+        for (final item in historyJson) {
+          if (item is Map<String, dynamic>) {
+            _autoBillHistory.add(GeneratedAutoBill.fromJson(item));
           }
         }
       } catch (_) {
@@ -416,6 +504,8 @@ class TripTabExtraStore {
     final payload = jsonEncode({
       'locationTags': _locationTags.map((k, v) => MapEntry(k, v.toJson())),
       'autoBills': _autoBills.map((r) => r.toJson()).toList(),
+      'autoBillMembers': _autoBillMembers.map((m) => m.toJson()).toList(),
+      'autoBillHistory': _autoBillHistory.map((h) => h.toJson()).toList(),
     });
     await prefs.setString(_storageKey, payload);
   }
@@ -433,9 +523,38 @@ class TripTabExtraStore {
     await save();
   }
 
-  // --- Auto-Bills ---
-  List<AutoBillRule> rulesForTrip(String tripId) {
-    final list = _autoBills.where((r) => r.tripId == tripId).toList();
+  // --- Independent Auto-Bill Members ---
+  List<ExtraMemberInfo> get autoBillMembers =>
+      List.unmodifiable(_autoBillMembers);
+
+  Future<ExtraMemberInfo?> addAutoBillMember(String rawName) async {
+    final name = rawName.trim();
+    if (name.isEmpty) return null;
+    final duplicate = _autoBillMembers.any(
+      (m) => m.name.toLowerCase() == name.toLowerCase(),
+    );
+    if (duplicate) return null;
+    final member = ExtraMemberInfo(
+      id: 'abm_${DateTime.now().microsecondsSinceEpoch}_${_autoBillMembers.length}',
+      name: name,
+    );
+    _autoBillMembers.add(member);
+    await save();
+    return member;
+  }
+
+  Future<void> removeAutoBillMember(String memberId) async {
+    _autoBillMembers.removeWhere((m) => m.id == memberId);
+    await save();
+  }
+
+  // --- Independent Auto-Bill History ---
+  List<GeneratedAutoBill> get autoBillHistory =>
+      List.unmodifiable(_autoBillHistory);
+
+  // --- Auto-Bills (completely independent of trips) ---
+  List<AutoBillRule> get allAutoBills {
+    final list = List<AutoBillRule>.from(_autoBills);
     list.sort((a, b) {
       if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
       return a.nextDueDate.compareTo(b.nextDueDate);
@@ -443,17 +562,15 @@ class TripTabExtraStore {
     return list;
   }
 
-  int activeRuleCount(String tripId) =>
-      _autoBills.where((r) => r.tripId == tripId && r.isActive).length;
+  int get activeAutoBillCount =>
+      _autoBills.where((r) => r.isActive).length;
 
-  int dueRuleCount(String tripId) {
+  int get dueAutoBillCount {
     final today = _dateOnly(DateTime.now());
     return _autoBills
         .where(
           (r) =>
-              r.tripId == tripId &&
-              r.isActive &&
-              !_dateOnly(r.nextDueDate).isAfter(today),
+              r.isActive && !_dateOnly(r.nextDueDate).isAfter(today),
         )
         .length;
   }
@@ -517,39 +634,56 @@ class TripTabExtraStore {
     return currentMembers.first.id;
   }
 
-  Future<List<GeneratedAutoBill>> runDueBillsForTrip({
-    required String tripId,
-    required List<ExtraMemberInfo> members,
-  }) async {
-    if (members.isEmpty) return [];
+  String _memberNameInList(String id, List<ExtraMemberInfo> currentMembers) {
+    final found = currentMembers.where((m) => m.id == id);
+    return found.isEmpty ? 'Member' : found.first.name;
+  }
+
+  GeneratedAutoBill _buildHistoryBill(
+    AutoBillRule rule,
+    DateTime dueDate,
+    String suffix,
+    int seq,
+  ) {
+    final payerId = _resolvePayer(rule.paidById, _autoBillMembers);
+    final splitIds = _resolveMembers(rule.splitMemberIds, _autoBillMembers);
+    final splitNames = <String, String>{
+      for (final id in splitIds) id: _memberNameInList(id, _autoBillMembers),
+    };
+    return GeneratedAutoBill(
+      id: 'abh_${DateTime.now().microsecondsSinceEpoch}_${seq}_${rule.id}',
+      ruleId: rule.id,
+      title: '${rule.title} ($suffix)',
+      amount: rule.amount,
+      category: rule.category,
+      paidById: payerId,
+      paidByName: _memberNameInList(payerId, _autoBillMembers),
+      splits: _buildEqualSplits(rule.amount, splitIds),
+      splitNames: splitNames,
+      dueDate: dueDate,
+    );
+  }
+
+  Future<List<GeneratedAutoBill>> runDueAutoBills() async {
+    if (_autoBillMembers.isEmpty) return [];
     final today = _dateOnly(DateTime.now());
     final generated = <GeneratedAutoBill>[];
     bool changed = false;
 
     for (int i = 0; i < _autoBills.length; i++) {
       var rule = _autoBills[i];
-      if (rule.tripId != tripId || !rule.isActive) continue;
+      if (!rule.isActive) continue;
 
       int cycles = 0;
       while (!_dateOnly(rule.nextDueDate).isAfter(today) && cycles < 12) {
         final due = _dateOnly(rule.nextDueDate);
-        final payerId = _resolvePayer(rule.paidById, members);
-        final splitIds = _resolveMembers(rule.splitMemberIds, members);
         final suffix = rule.frequency == BillFrequency.monthly
             ? _formatMonthYear(due)
             : _formatShortDate(due);
 
-        generated.add(
-          GeneratedAutoBill(
-            ruleId: rule.id,
-            title: '${rule.title} ($suffix)',
-            amount: rule.amount,
-            category: rule.category,
-            paidById: payerId,
-            splits: _buildEqualSplits(rule.amount, splitIds),
-            dueDate: due,
-          ),
-        );
+        final bill = _buildHistoryBill(rule, due, suffix, generated.length);
+        generated.add(bill);
+        _autoBillHistory.insert(0, bill);
 
         rule = rule.copyWith(
           lastGeneratedDate: due,
@@ -573,29 +707,19 @@ class TripTabExtraStore {
 
   Future<GeneratedAutoBill?> triggerRuleNow({
     required String ruleId,
-    required List<ExtraMemberInfo> members,
   }) async {
-    if (members.isEmpty) return null;
+    if (_autoBillMembers.isEmpty) return null;
     final idx = _autoBills.indexWhere((r) => r.id == ruleId);
     if (idx < 0) return null;
 
     final rule = _autoBills[idx];
     final today = _dateOnly(DateTime.now());
-    final payerId = _resolvePayer(rule.paidById, members);
-    final splitIds = _resolveMembers(rule.splitMemberIds, members);
     final suffix = rule.frequency == BillFrequency.monthly
         ? _formatMonthYear(today)
         : _formatShortDate(today);
 
-    final bill = GeneratedAutoBill(
-      ruleId: rule.id,
-      title: '${rule.title} ($suffix)',
-      amount: rule.amount,
-      category: rule.category,
-      paidById: payerId,
-      splits: _buildEqualSplits(rule.amount, splitIds),
-      dueDate: DateTime.now(),
-    );
+    final bill = _buildHistoryBill(rule, DateTime.now(), suffix, 0);
+    _autoBillHistory.insert(0, bill);
 
     _autoBills[idx] = rule.copyWith(
       lastGeneratedDate: today,
@@ -1721,20 +1845,12 @@ const List<_BillTemplate> _kBillTemplates = [
 ];
 
 class AutoBillsTab extends StatefulWidget {
-  final String tripId;
-  final String tripName;
-  final List<ExtraMemberInfo> members;
   final TripTabExtraStore store;
-  final ValueChanged<List<GeneratedAutoBill>> onGenerateExpenses;
   final VoidCallback onStoreChanged;
 
   const AutoBillsTab({
     super.key,
-    required this.tripId,
-    required this.tripName,
-    required this.members,
     required this.store,
-    required this.onGenerateExpenses,
     required this.onStoreChanged,
   });
 
@@ -1744,12 +1860,11 @@ class AutoBillsTab extends StatefulWidget {
 
 class _AutoBillsTabState extends State<AutoBillsTab> {
   String _memberName(String id) {
-    final found = widget.members.where((m) => m.id == id);
+    final found = widget.store.autoBillMembers.where((m) => m.id == id);
     return found.isEmpty ? 'Member' : found.first.name;
   }
 
   Future<void> _openForm({AutoBillRule? existing, _BillTemplate? template}) async {
-    if (widget.members.isEmpty) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1758,21 +1873,20 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => _AutoBillFormSheet(
-        tripId: widget.tripId,
-        members: widget.members,
+        store: widget.store,
         existing: existing,
         template: template,
         onSave: (rule, logNow) async {
           await widget.store.upsertRule(rule);
           if (logNow) {
-            final bill = await widget.store.triggerRuleNow(
-              ruleId: rule.id,
-              members: widget.members,
-            );
-            if (bill != null) {
-              widget.onGenerateExpenses([bill]);
-            }
+            await widget.store.triggerRuleNow(ruleId: rule.id);
           }
+          if (mounted) {
+            setState(() {});
+            widget.onStoreChanged();
+          }
+        },
+        onMembersChanged: () {
           if (mounted) {
             setState(() {});
             widget.onStoreChanged();
@@ -1780,18 +1894,34 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
         },
       ),
     );
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _checkDueNow() async {
-    final bills = await widget.store.runDueBillsForTrip(
-      tripId: widget.tripId,
-      members: widget.members,
-    );
+    if (widget.store.autoBillMembers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Add Auto-Bill members inside a bill rule first.'),
+        ),
+      );
+      return;
+    }
+    final bills = await widget.store.runDueAutoBills();
     if (!mounted) return;
     setState(() {});
     widget.onStoreChanged();
     if (bills.isNotEmpty) {
-      widget.onGenerateExpenses(bills);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            'Logged ${bills.length} recurring bill(s) in Auto-Bills history.',
+          ),
+        ),
+      );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1804,14 +1934,16 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final rules = widget.store.rulesForTrip(widget.tripId);
+    final members = widget.store.autoBillMembers;
+    final rules = widget.store.allAutoBills;
+    final history = widget.store.autoBillHistory;
     final activeRules = rules.where((r) => r.isActive).toList();
     final totalMonthly =
         activeRules.fold<double>(0.0, (sum, r) => sum + r.monthlyEquivalent);
-    final perPersonMonthly = widget.members.isEmpty
+    final perPersonMonthly = members.isEmpty
         ? 0.0
-        : totalMonthly / widget.members.length;
-    final dueNow = widget.store.dueRuleCount(widget.tripId);
+        : totalMonthly / members.length;
+    final dueNow = widget.store.dueAutoBillCount;
     final today = _dateOnly(DateTime.now());
 
     return ListView(
@@ -1873,15 +2005,24 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
                 ),
               ),
               Text(
-                '~\u20B9${perPersonMonthly.toStringAsFixed(0)} per person avg'
-                '${dueNow > 0 ? '  \u2022  $dueNow due now' : ''}',
+                members.isEmpty
+                    ? 'No Auto-Bill members added yet'
+                    '${dueNow > 0 ? '  \u2022  $dueNow due now' : ''}'
+                    : '~\u20B9${perPersonMonthly.toStringAsFixed(0)} per person avg'
+                    '${dueNow > 0 ? '  \u2022  $dueNow due now' : ''}',
                 style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Separate from your trips — add its own members here.',
+                style: TextStyle(color: Colors.white70, fontSize: 11.5),
               ),
               const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
                     child: FilledButton.icon(
+                      key: const ValueKey('new_auto_bill_button'),
                       onPressed: () => _openForm(),
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.white,
@@ -1964,7 +2105,7 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Tap a template above (Rent, Wi-Fi, Electricity) to auto-log recurring hostel or flatmate bills whenever TripTab opens.',
+                    'Tap "New Auto-Bill" or a template above (Rent, Wi-Fi, Electricity). Auto-Bills stays separate from your trips and tracks its own members and history.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                   ),
@@ -1993,7 +2134,7 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
 
             final catColor = _extraCategoryColor(rule.category);
             final splitCount = rule.splitMemberIds.isEmpty
-                ? widget.members.length
+                ? members.length
                 : rule.splitMemberIds.length;
 
             return Card(
@@ -2070,15 +2211,31 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
                       children: [
                         FilledButton.tonalIcon(
                           onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             final bill = await widget.store.triggerRuleNow(
                               ruleId: rule.id,
-                              members: widget.members,
                             );
                             if (!mounted) return;
                             setState(() {});
                             widget.onStoreChanged();
-                            if (bill != null) {
-                              widget.onGenerateExpenses([bill]);
+                            if (bill == null) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  behavior: SnackBarBehavior.floating,
+                                  content: Text(
+                                    'Add at least one Auto-Bill member to log a bill.',
+                                  ),
+                                ),
+                              );
+                            } else {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  behavior: SnackBarBehavior.floating,
+                                  content: Text(
+                                    'Logged "${bill.title}" in Auto-Bills history.',
+                                  ),
+                                ),
+                              );
                             }
                           },
                           icon: const Icon(Icons.bolt_rounded, size: 16),
@@ -2112,9 +2269,67 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
               ),
             );
           }),
-        const SizedBox(height: 4),
+        const SizedBox(height: 14),
+
+        // Logged Bill History (independent of trip expenses)
         Text(
-          'Note: Auto-bills catch up automatically whenever you open TripTab (no OS background alarm permission needed). Use "Log Now" anytime to post early.',
+          'Logged Bill History (${history.length})',
+          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 8),
+        if (history.isEmpty)
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'No bills logged yet. Logged bills appear here instead of inside any trip.',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              ),
+            ),
+          )
+        else
+          ...history.map((entry) {
+            final catColor = _extraCategoryColor(entry.category);
+            final splitSummary = entry.splits.entries.map((e) {
+              final name = entry.splitNames[e.key] ?? _memberName(e.key);
+              return '$name: \u20B9${e.value.toStringAsFixed(e.value % 1 == 0 ? 0 : 2)}';
+            }).join(' \u2022 ');
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: catColor.withValues(alpha: 0.14),
+                  child: Icon(_extraCategoryIcon(entry.category), color: catColor),
+                ),
+                title: Text(
+                  entry.title,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                subtitle: Text(
+                  '${_formatShortDate(entry.dueDate)} \u2022 Paid by '
+                  '${entry.paidByName.isNotEmpty ? entry.paidByName : _memberName(entry.paidById)}'
+                  '${splitSummary.isNotEmpty ? '\n$splitSummary' : ''}',
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                ),
+                trailing: Text(
+                  '\u20B9${entry.amount.toStringAsFixed(entry.amount % 1 == 0 ? 0 : 2)}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+            );
+          }),
+        const SizedBox(height: 6),
+        Text(
+          'Note: Auto-bills catch up automatically whenever you open TripTab and are stored separately from your trips. Use "Log Now" anytime to post early.',
           style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
         ),
       ],
@@ -2141,18 +2356,18 @@ class _AutoBillsTabState extends State<AutoBillsTab> {
 }
 
 class _AutoBillFormSheet extends StatefulWidget {
-  final String tripId;
-  final List<ExtraMemberInfo> members;
+  final TripTabExtraStore store;
   final AutoBillRule? existing;
   final _BillTemplate? template;
   final void Function(AutoBillRule rule, bool logNow) onSave;
+  final VoidCallback onMembersChanged;
 
   const _AutoBillFormSheet({
-    required this.tripId,
-    required this.members,
+    required this.store,
     this.existing,
     this.template,
     required this.onSave,
+    required this.onMembersChanged,
   });
 
   @override
@@ -2163,8 +2378,9 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
   late final TextEditingController _titleCtrl;
   late final TextEditingController _amountCtrl;
   late final TextEditingController _intervalCtrl;
+  final TextEditingController _newMemberCtrl = TextEditingController();
   late String _category;
-  late String _paidById;
+  String? _paidById;
   late List<String> _splitIds;
   late BillFrequency _frequency;
   late int _dueDay;
@@ -2175,6 +2391,7 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
     super.initState();
     final e = widget.existing;
     final t = widget.template;
+    final members = widget.store.autoBillMembers;
     _titleCtrl = TextEditingController(text: e?.title ?? t?.title ?? '');
     _amountCtrl = TextEditingController(
       text: e != null
@@ -2185,15 +2402,20 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
       text: '${e?.intervalDays ?? t?.intervalDays ?? 30}',
     );
     _category = e?.category ?? t?.category ?? 'Stay';
-    final availableIds = widget.members.map((m) => m.id).toSet();
-    _paidById = (e != null && availableIds.contains(e.paidById))
-        ? e.paidById
-        : widget.members.first.id;
-    final existingSplits =
-        e?.splitMemberIds.where(availableIds.contains).toList() ?? [];
-    _splitIds = existingSplits.isNotEmpty
-        ? existingSplits
-        : widget.members.map((m) => m.id).toList();
+    final availableIds = members.map((m) => m.id).toSet();
+    if (members.isEmpty) {
+      _paidById = null;
+      _splitIds = [];
+    } else {
+      _paidById = (e != null && availableIds.contains(e.paidById))
+          ? e.paidById
+          : members.first.id;
+      final existingSplits =
+          e?.splitMemberIds.where(availableIds.contains).toList() ?? [];
+      _splitIds = existingSplits.isNotEmpty
+          ? existingSplits
+          : members.map((m) => m.id).toList();
+    }
     _frequency = e?.frequency ?? t?.frequency ?? BillFrequency.monthly;
     _dueDay = e?.dueDay ?? t?.dueDay ?? 1;
   }
@@ -2203,18 +2425,67 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
     _titleCtrl.dispose();
     _amountCtrl.dispose();
     _intervalCtrl.dispose();
+    _newMemberCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _addMember() async {
+    final added = await widget.store.addAutoBillMember(_newMemberCtrl.text);
+    if (!mounted) return;
+    if (added == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Enter a unique member name.'),
+        ),
+      );
+      return;
+    }
+    _newMemberCtrl.clear();
+    setState(() {
+      _paidById ??= added.id;
+      if (!_splitIds.contains(added.id)) {
+        _splitIds.add(added.id);
+      }
+    });
+    widget.onMembersChanged();
+  }
+
+  Future<void> _removeMember(ExtraMemberInfo member) async {
+    await widget.store.removeAutoBillMember(member.id);
+    if (!mounted) return;
+    final remaining = widget.store.autoBillMembers;
+    setState(() {
+      _splitIds.remove(member.id);
+      if (_paidById == member.id) {
+        _paidById = remaining.isEmpty ? null : remaining.first.id;
+      }
+      if (_splitIds.isEmpty && remaining.isNotEmpty) {
+        _splitIds.add(remaining.first.id);
+      }
+    });
+    widget.onMembersChanged();
   }
 
   void _save() {
     final title = _titleCtrl.text.trim();
     final amount = double.tryParse(_amountCtrl.text.trim());
     final interval = (int.tryParse(_intervalCtrl.text.trim()) ?? 30).clamp(1, 365);
+    final members = widget.store.autoBillMembers;
     if (title.isEmpty || amount == null || amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           behavior: SnackBarBehavior.floating,
           content: Text('Enter a valid bill title and amount.'),
+        ),
+      );
+      return;
+    }
+    if (members.isEmpty || _paidById == null || _splitIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Add at least one Auto-Bill member first.'),
         ),
       );
       return;
@@ -2232,11 +2503,11 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
 
     final rule = AutoBillRule(
       id: widget.existing?.id ?? 'ab_${DateTime.now().millisecondsSinceEpoch}',
-      tripId: widget.tripId,
+      tripId: widget.existing?.tripId,
       title: title,
       amount: amount,
       category: _category,
-      paidById: _paidById,
+      paidById: _paidById!,
       splitMemberIds: List<String>.from(_splitIds),
       frequency: _frequency,
       dueDay: safeDueDay,
@@ -2254,6 +2525,7 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final members = widget.store.autoBillMembers;
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
@@ -2273,8 +2545,13 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
             ),
           ),
           Text(
-            widget.existing != null ? 'Edit Auto-Bill' : 'New Hostel / Flatmate Auto-Bill',
+            widget.existing != null ? 'Edit Auto-Bill' : 'New Auto-Bill',
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Separate from your trips — add its own members here.',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -2365,40 +2642,93 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
             }).toList(),
           ),
           const SizedBox(height: 12),
-          const Text('Paid By', style: TextStyle(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            children: widget.members.map((m) {
-              return ChoiceChip(
-                label: Text(m.name),
-                selected: _paidById == m.id,
-                onSelected: (_) => setState(() => _paidById = m.id),
-              );
-            }).toList(),
+          const Text(
+            'Auto-Bill Members',
+            style: TextStyle(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 12),
-          const Text('Split Equally Among', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            children: widget.members.map((m) {
-              final selected = _splitIds.contains(m.id);
-              return FilterChip(
-                label: Text(m.name),
-                selected: selected,
-                onSelected: (v) {
-                  setState(() {
-                    if (v) {
-                      _splitIds.add(m.id);
-                    } else if (_splitIds.length > 1) {
-                      _splitIds.remove(m.id);
-                    }
-                  });
-                },
-              );
-            }).toList(),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('auto_bill_member_input'),
+                  controller: _newMemberCtrl,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addMember(),
+                  decoration: const InputDecoration(
+                    labelText: 'Add member name',
+                    hintText: 'Separate from trip members',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                key: const ValueKey('auto_bill_add_member_button'),
+                onPressed: _addMember,
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                label: const Text('Add'),
+              ),
+            ],
           ),
+          if (members.isEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'No Auto-Bill members yet. Add your own members above (trip members are not copied here).',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+            ),
+          ] else ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: members.map((m) {
+                return InputChip(
+                  label: Text(m.name),
+                  onDeleted: () => _removeMember(m),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            const Text('Paid By', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              children: members.map((m) {
+                return ChoiceChip(
+                  label: Text(m.name),
+                  selected: _paidById == m.id,
+                  onSelected: (_) => setState(() => _paidById = m.id),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Split Equally Among',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              children: members.map((m) {
+                final selected = _splitIds.contains(m.id);
+                return FilterChip(
+                  label: Text(m.name),
+                  selected: selected,
+                  onSelected: (v) {
+                    setState(() {
+                      if (v) {
+                        _splitIds.add(m.id);
+                      } else if (_splitIds.length > 1) {
+                        _splitIds.remove(m.id);
+                      }
+                    });
+                  },
+                );
+              }).toList(),
+            ),
+          ],
           if (widget.existing == null) ...[
             const SizedBox(height: 6),
             SwitchListTile(
@@ -2413,6 +2743,7 @@ class _AutoBillFormSheetState extends State<_AutoBillFormSheet> {
           ],
           const SizedBox(height: 12),
           FilledButton.icon(
+            key: const ValueKey('auto_bill_save_button'),
             onPressed: _save,
             icon: const Icon(Icons.check_rounded),
             label: Text(widget.existing != null ? 'Update Schedule' : 'Save Auto-Bill'),

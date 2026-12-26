@@ -441,6 +441,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
       _isLoading = false;
     });
     await _saveToStorage();
+    await _runAutoBillsCatchUp();
   }
 
   void _restoreSavedInvites(
@@ -471,65 +472,15 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
     await prefs.setString(_storageKey, payload);
   }
 
-  void _insertGeneratedAutoBills(
-    String tripId,
-    List<GeneratedAutoBill> bills, {
-    bool showToast = true,
-  }) {
-    if (bills.isEmpty || !mounted) return;
-    final tripIdx = _trips.indexWhere((t) => t.id == tripId);
-    if (tripIdx < 0) return;
-
-    setState(() {
-      for (int i = 0; i < bills.length; i++) {
-        final b = bills[i];
-        _trips[tripIdx].expenses.insert(
-          0,
-          Expense(
-            id: 'auto_${DateTime.now().microsecondsSinceEpoch}_${i}_${b.ruleId}',
-            title: b.title,
-            amount: b.amount,
-            paidById: b.paidById,
-            splits: b.splits,
-            category: b.category,
-            date: b.dueDate,
-          ),
-        );
-      }
-    });
-    _saveToStorage();
-
-    if (showToast && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text('Logged ${bills.length} auto-bill(s) into ledger.'),
-        ),
-      );
-    }
-  }
-
   Future<void> _runAutoBillsCatchUp() async {
-    int totalLogged = 0;
-    for (final trip in _trips) {
-      final members = trip.members
-          .map((m) => ExtraMemberInfo(id: m.id, name: m.name))
-          .toList();
-      final bills = await _extraStore.runDueBillsForTrip(
-        tripId: trip.id,
-        members: members,
-      );
-      if (bills.isNotEmpty) {
-        _insertGeneratedAutoBills(trip.id, bills, showToast: false);
-        totalLogged += bills.length;
-      }
-    }
-    if (totalLogged > 0 && mounted) {
+    final bills = await _extraStore.runDueAutoBills();
+    if (bills.isNotEmpty && mounted) {
+      setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
           content: Text(
-            'Auto-Bills: $totalLogged scheduled bill(s) added automatically.',
+            'Auto-Bills: ${bills.length} scheduled bill(s) logged in Auto-Bills history.',
           ),
         ),
       );
@@ -2049,6 +2000,31 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                           style: TextStyle(fontSize: 15),
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        key: const ValueKey('welcome_auto_bills_button'),
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => Scaffold(
+                                appBar: AppBar(
+                                  title: const Text('Auto-Bills'),
+                                ),
+                                body: AutoBillsTab(
+                                  store: _extraStore,
+                                  onStoreChanged: () {
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.event_repeat_rounded),
+                        label: Text(
+                          'Auto-Bills (${_extraStore.activeAutoBillCount})',
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -2414,8 +2390,7 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
               Tab(text: 'Settle Up (${settlements.length})'),
               const Tab(text: 'Map'),
               Tab(
-                text:
-                    'Auto-Bills (${_extraStore.activeRuleCount(_currentTrip.id)})',
+                text: 'Auto-Bills (${_extraStore.activeAutoBillCount})',
               ),
             ],
           ),
@@ -3095,16 +3070,9 @@ class _TripDashboardScreenState extends State<TripDashboardScreen>
                   onStoreChanged: () => setState(() {}),
                 ),
 
-                // TAB 6: FLATMATE / HOSTEL AUTO-BILLS
+                // TAB 6: INDEPENDENT AUTO-BILLS
                 AutoBillsTab(
-                  tripId: _currentTrip.id,
-                  tripName: _currentTrip.name,
-                  members: members
-                      .map((m) => ExtraMemberInfo(id: m.id, name: m.name))
-                      .toList(),
                   store: _extraStore,
-                  onGenerateExpenses: (bills) =>
-                      _insertGeneratedAutoBills(_currentTrip.id, bills),
                   onStoreChanged: () => setState(() {}),
                 ),
               ],
